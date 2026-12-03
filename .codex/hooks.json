@@ -1,0 +1,18 @@
+{
+  "description": "Remind Codex to run the project verification commands before finishing a code change.",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \".codex/hooks/verify.ps1\"",
+            "commandWindows": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \".codex/hooks/verify.ps1\"",
+            "statusMessage": "Checking project verification",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
