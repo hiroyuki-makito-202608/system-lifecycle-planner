@@ -3,8 +3,15 @@ $hookInput = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Set-Location $projectRoot
 
+$ErrorActionPreference = 'Continue'
 $changedFiles = @(& git diff --name-only HEAD 2>$null)
+$diffExitCode = $LASTEXITCODE
 $changedFiles += @(& git ls-files --others --exclude-standard 2>$null)
+$untrackedExitCode = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($diffExitCode -ne 0 -or $untrackedExitCode -ne 0) {
+    throw "Could not inspect changed files (diff: $diffExitCode, untracked: $untrackedExitCode)."
+}
 $hasJavaChanges = @($changedFiles | Where-Object { $_ -match '^(src/main|src/test)/.*\.java$|^pom\.xml$|^\.mvn/' }).Count -gt 0
 
 $message = 'Run verification for Java or build configuration changes.'
@@ -28,6 +35,9 @@ if ($hasJavaChanges -and $hookInput.stop_hook_active -ne $true) {
 } elseif ($hookInput.stop_hook_active -eq $true) {
     $message = 'Stop hook already continued once. Do not repeat verification; review the prior result and report it.'
 }
+
+$tracePath = Join-Path $projectRoot 'target/stop-hook-runs.log'
+Add-Content -Path $tracePath -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + ($message -split "`n")[0])
 
 @{
     hookSpecificOutput = @{

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>システム運用ライフサイクル・対応計画支援</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <link rel="stylesheet" href="/css/details.css">
+  <script src="/js/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="brand"><span class="brand-mark">SL</span><span>システム運用ライフサイクル<br><strong>対応計画支援</strong></span></div>
+    <span class="preview-badge">UI試作・仮データ</span>
+  </header>
+  <div class="app-layout">
+    <nav class="sidebar" aria-label="主な画面">
+      <span class="nav-caption">メニュー</span>
+      <a href="#dashboard" data-view="dashboard">ダッシュボード</a>
+      <a href="#systems" data-view="systems">システム一覧</a>
+      <a href="#annual" data-view="annual">年度別対応</a>
+    </nav>
+    <main id="main-content" class="content" tabindex="-1">
+      <div class="page-heading"><div><div class="breadcrumb"><a href="#dashboard">ホーム</a> <span aria-hidden="true">/</span> <span id="breadcrumb-links"></span><span id="breadcrumb-current"></span></div><h1 id="page-title"></h1><p id="page-description" class="muted"></p></div><span class="phase-label">初回UIミニマム版</span></div>
+      <div id="view-content"></div>
+    </main>
+  </div>
+</body>
+</html>

@@ -9,7 +9,7 @@
             "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \".codex/hooks/verify.ps1\"",
             "commandWindows": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \".codex/hooks/verify.ps1\"",
             "statusMessage": "Checking project verification",
-            "timeout": 10
+            "timeout": 600
           }
         ]
       }
