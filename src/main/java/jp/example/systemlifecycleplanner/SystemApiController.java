@@ -114,11 +114,13 @@ class SystemDataService {
     private final ManagedSystemRepository systems;
     private final ComponentRepository components;
     private final JdbcTemplate jdbcTemplate;
+    private final PlanDataService plans;
 
-    SystemDataService(ManagedSystemRepository systems, ComponentRepository components, JdbcTemplate jdbcTemplate) {
+    SystemDataService(ManagedSystemRepository systems, ComponentRepository components, JdbcTemplate jdbcTemplate, PlanDataService plans) {
         this.systems = systems;
         this.components = components;
         this.jdbcTemplate = jdbcTemplate;
+        this.plans = plans;
     }
 
     @Transactional(readOnly = true)
@@ -255,7 +257,8 @@ class SystemDataService {
                 (rs, row) -> new DependencyResponse(rs.getLong("id"), rs.getString("name")), entity.getId());
         return new ComponentResponse(entity.getId(), entity.getSystem().getId(), entity.getSystem().getName(),
                 entity.getName(), entity.getProductSlug(), entity.getReleaseCycle(), entity.getInstalledVersion(),
-                entity.getManualDeadline(), entity.getManualSource(), entity.getManualCheckedAt(), entity.getMemo(), dependencies);
+                entity.getManualDeadline(), entity.getManualSource(), entity.getManualCheckedAt(), entity.getMemo(), dependencies,
+                plans.getForComponent(entity.getId()));
     }
 
     private ComponentValues validateComponent(ComponentRequest request) {
@@ -303,7 +306,7 @@ record SystemResponse(Long id, String name, Integer alertLeadMonths, List<Compon
 record ComponentResponse(Long id, Long systemId, String systemName, String name, String productSlug,
                          String releaseCycle, String installedVersion, LocalDate manualDeadline,
                          String manualSource, LocalDate manualCheckedAt, String memo,
-                         List<DependencyResponse> dependencies) {}
+                         List<DependencyResponse> dependencies, PlanResponse plan) {}
 
 class InvalidInputException extends RuntimeException {
     InvalidInputException(String message) { super(message); }

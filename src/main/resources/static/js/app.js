@@ -1,10 +1,16 @@
-// 初回提出用の固定仮データ。画面に示す期限と件数は実際のAPI・DBとは連動しない。
+// ローカルDBの登録情報を画面に表示する。
 let systems = [];
 let items = [];
 let dataError = "";
+let checklistDirty = false;
+let previousHash = location.hash;
+let restoringHash = false;
 const sampleToday = new Date().toLocaleDateString("sv-SE").replaceAll("-", "/");
 const checklistNames = ["動作検証", "リリース準備", "リリース判定", "リリース"];
-const note = '<p class="sample-note">画面の登録情報はローカルPostgreSQLに保存されます。外部APIからの取得と対応計画の保存は後続の実装範囲です。</p>';
+const note = '<p class="sample-note">画面の登録情報はローカルPostgreSQLに保存されます。外部APIからの取得は後続の実装範囲です。</p>';
+const checkCodes = ["OPERATIONAL_TEST", "RELEASE_PREPARATION", "RELEASE_DECISION", "RELEASE"];
+const workStates = { TENTATIVE: "仮", CONFIRMED: "確定", POSTPONED: "延期", CANCELLED: "中止", COMPLETED: "完了" };
+const downtimeStates = { UNCONFIRMED: "未確認", YES: "あり", NO: "なし" };
 const alertHelp = "未計画は作業予定が登録されていない状態です。期限前の警告は、システムごとに設定した期間から表示します。";
 
 function escapeHTML(value) {
@@ -12,10 +18,14 @@ function escapeHTML(value) {
 }
 function toUiComponent(component) {
   const deadlineValue = component.manualDeadline ? component.manualDeadline.replaceAll("-", "/") : null;
+  const plan = component.plan;
+  const plans = (plan?.workItems || []).map(work => ({ ...work, dates: `${work.startDate.replaceAll("-", "/")}～${work.endDate.replaceAll("-", "/")}`,
+    start: work.startDate.replaceAll("-", "/"), end: work.endDate.replaceAll("-", "/"), state: workStates[work.status], stop: downtimeStates[work.downtimeStatus] }));
   return { id: String(component.id), systemId: String(component.systemId), systemName: component.systemName,
     name: component.name, version: component.installedVersion, product: component.productSlug, cycle: component.releaseCycle,
     deadline: deadlineValue, source: component.manualSource, checkedAt: component.manualCheckedAt,
-    status: "未計画", plans: [], memo: component.memo || "", dependencies: component.dependencies || [] };
+    status: plan?.status || "未計画", plan, plans, checklist: plan?.checklist,
+    memo: component.memo || "", dependencies: component.dependencies || [] };
 }
 function toUiSystem(system) {
   return { id: String(system.id), name: system.name, alertMonths: system.alertLeadMonths,
@@ -89,16 +99,31 @@ function systemDetail(system) {
       <form class="dependency-form" data-kind="system" data-id="${system.id}"><label for="system-depends-on">依存先システム</label><select id="system-depends-on" name="dependsOnId" required><option value="">選択してください</option>${systems.filter(candidate => candidate.id !== system.id).map(candidate => `<option value="${candidate.id}">${escapeHTML(candidate.name)}</option>`).join("")}</select><button class="button-link" type="submit">依存先を追加</button><p class="form-message muted" aria-live="polite"></p></form></section>` };
 }
 function componentDetail(item) {
-  const plans = item.plans.length ? table(["作業名", "予定期間", "状態", "停止予定", "実績"], item.plans.map(p => [p.name, p.dates, p.state, p.stop, p.state === "完了" ? "完了入力済み" : "未完了"])) : '<p class="empty-state">作業予定はありません。</p>';
-  const checklist = item.checklist ? `<section class="panel"><h2>対応計画チェックリスト</h2><ul class="checklist">${item.checklist.map((done, index) => `<li><span class="status status-${done ? "done" : "unplanned"}">${done ? "完了" : "未着手"}</span> ${checklistNames[index]}</li>`).join("")}</ul><p class="muted">状態変更と保存は最終版で実装します。</p></section>` : "";
+  const plans = item.plans.length ? table(["作業名", "予定期間", "状態", "停止予定", "実績", "操作"], item.plans.map(p => [escapeHTML(p.name), p.dates, p.state, p.stop, p.completedAt || "未完了", `<a href="#work-form/${item.id}/${p.id}">編集</a> <button type="button" data-delete-work="${p.id}">削除</button>`])) : '<p class="empty-state">作業予定はありません。</p>';
+  const checklist = item.plan ? `<section class="panel"><h2>対応計画チェックリスト</h2><form id="checklist-form" data-component-id="${item.id}">${item.checklist.map((check, index) => `<label class="check-row"><input type="checkbox" name="${check.code}" ${check.completed ? "checked" : ""}> ${checklistNames[index]}</label>`).join("")}<p class="form-message" aria-live="polite"></p><button class="button-link" type="submit">チェックリストを保存</button></form></section>` : "";
   const cycleHelp = "ライフサイクル情報を確認する製品系列です。例：導入済み18.7の参照先は18系列です。";
   return { title: item.name, description: `所属：${escapeHTML(item.system.name)}`, crumbs: [{ text: "システム一覧", href: "#systems" }, { text: escapeHTML(item.system.name), href: `#system/${item.system.id}` }], content: `${note}<div class="section-heading"><h2>${escapeHTML(item.name)}</h2><div class="action-group"><a class="button-link" href="#component-form/${item.id}">編集</a><button class="button-link danger-button" type="button" data-delete-component="${item.id}" data-system-id="${item.system.id}" data-name="${escapeHTML(item.name)}">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>
-    <div class="detail-grid"><section class="panel"><h2>ライフサイクル情報</h2><dl class="facts"><dt>導入済みバージョン</dt><dd>${escapeHTML(item.version || "未設定")}</dd><dt>API製品</dt><dd>${escapeHTML(item.product || "未設定")}</dd><dt>対象バージョン系列<small class="field-help">${cycleHelp}</small></dt><dd>${escapeHTML(item.cycle || "未設定")}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${escapeHTML(item.source || "未設定")}</dd><dt>確認日</dt><dd>${escapeHTML(item.checkedAt || "未設定")}</dd></dl></section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">最終版では作業予定と担当者の完了入力から判定します。</p></section></div>
-    <section class="panel"><div class="section-heading"><h2>作業予定</h2><span class="muted">追加・完了入力は最終版で実装</span></div>${plans}</section>${checklist}
+    <div class="detail-grid"><section class="panel"><h2>ライフサイクル情報</h2><dl class="facts"><dt>導入済みバージョン</dt><dd>${escapeHTML(item.version || "未設定")}</dd><dt>API製品</dt><dd>${escapeHTML(item.product || "未設定")}</dd><dt>対象バージョン系列<small class="field-help">${cycleHelp}</small></dt><dd>${escapeHTML(item.cycle || "未設定")}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${escapeHTML(item.source || "未設定")}</dd><dt>確認日</dt><dd>${escapeHTML(item.checkedAt || "未設定")}</dd></dl></section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">延期・中止の予定は集計対象外です。期限だけで完了にはなりません。</p></section></div>
+    <section class="panel"><div class="section-heading"><h2>作業予定</h2>${item.plan ? `<div class="action-group"><a class="button-link" href="#work-form/${item.id}/new">作業予定を追加</a><button class="button-link danger-button" type="button" data-delete-plan="${item.id}">計画を削除</button></div>` : `<button class="button-link primary-button" type="button" data-create-plan="${item.id}">対応計画を作成</button>`}</div><p class="plan-message" role="alert" aria-live="polite"></p>${plans}</section>${checklist}
     <section class="panel"><h2>構成要素メモ</h2><p>${escapeHTML(item.memo || "メモは未登録です。")}</p><a class="button-link" href="#component-form/${item.id}">メモを編集</a></section>
     <section class="panel"><h2>構成要素間依存（この構成要素が依存する先）</h2>
       ${item.dependencies.length ? `<ul>${item.dependencies.map(dep => `<li><a href="#component/${dep.id}">${escapeHTML(dep.name)}</a> <button type="button" data-remove-component-dependency="${item.id}" data-depends-on="${dep.id}">解除</button></li>`).join("")}</ul>` : '<p class="muted">依存先は登録されていません。</p>'}
       <form class="dependency-form" data-kind="component" data-id="${item.id}"><label for="component-depends-on">同じシステム内の依存先</label><select id="component-depends-on" name="dependsOnId" required><option value="">選択してください</option>${item.system.components.filter(candidate => candidate.id !== item.id).map(candidate => `<option value="${candidate.id}">${escapeHTML(candidate.name)}</option>`).join("")}</select><button class="button-link" type="submit">依存先を追加</button><p class="form-message muted" aria-live="polite"></p></form></section>` };
+}
+function workForm(item, workId) {
+  const work = item.plans.find(plan => String(plan.id) === workId);
+  if (workId !== "new" && !work) return null;
+  const selected = (value, actual) => value === actual ? "selected" : "";
+  return { title: work ? "作業予定を編集" : "作業予定を追加", description: `${escapeHTML(item.name)}の作業予定を保存します。`,
+    crumbs: [{ text: escapeHTML(item.name), href: `#component/${item.id}` }], content: `${note}<section class="panel form-panel"><form id="work-form" data-component-id="${item.id}" data-work-id="${work?.id || ""}">
+      <label for="work-name">作業名</label><input id="work-name" name="name" required maxlength="200" value="${escapeHTML(work?.name || "")}">
+      <label for="work-start">開始日</label><input id="work-start" name="startDate" type="date" required value="${work?.startDate || ""}">
+      <label for="work-end">終了日</label><input id="work-end" name="endDate" type="date" required value="${work?.endDate || ""}">
+      <label for="work-status">状態</label><select id="work-status" name="status">${Object.entries(workStates).map(([code, label]) => `<option value="${code}" ${selected(code, work?.status || "TENTATIVE")}>${label}</option>`).join("")}</select>
+      <label for="work-downtime">停止予定</label><select id="work-downtime" name="downtimeStatus">${Object.entries(downtimeStates).map(([code, label]) => `<option value="${code}" ${selected(code, work?.downtimeStatus || "UNCONFIRMED")}>${label}</option>`).join("")}</select>
+      <label for="work-completed">実績日（完了の場合のみ）</label><input id="work-completed" name="completedAt" type="date" value="${work?.completedAt || ""}">
+      <p class="form-message" role="alert" aria-live="polite"></p><div class="action-group"><a class="button-link" href="#component/${item.id}">戻る</a><button class="button-link primary-button" type="submit">保存</button></div>
+    </form></section>` };
 }
 function systemForm(system) {
   const editing = Boolean(system);
@@ -141,6 +166,41 @@ async function apiRequest(url, options = {}) {
   return payload;
 }
 function attachFormHandlers() {
+  document.querySelectorAll("[data-create-plan]").forEach(button => button.addEventListener("click", async () => {
+    try { await apiRequest(`/api/components/${button.dataset.createPlan}/plan`, { method: "POST" }); await loadSystems(); render(); }
+    catch (error) { document.querySelector(".plan-message").textContent = error.message; }
+  }));
+  document.querySelectorAll("[data-delete-plan]").forEach(button => button.addEventListener("click", async () => {
+    if (!confirm("対応計画とチェックリストを削除します。元に戻せません。よろしいですか？")) return;
+    try { await apiRequest(`/api/components/${button.dataset.deletePlan}/plan`, { method: "DELETE" }); await loadSystems(); render(); }
+    catch (error) { document.querySelector(".plan-message").textContent = error.message; }
+  }));
+  document.querySelectorAll("[data-delete-work]").forEach(button => button.addEventListener("click", async () => {
+    if (!confirm("この作業予定を削除します。元に戻せません。よろしいですか？")) return;
+    try { await apiRequest(`/api/work-items/${button.dataset.deleteWork}`, { method: "DELETE" }); await loadSystems(); render(); }
+    catch (error) { document.querySelector(".plan-message").textContent = error.message; }
+  }));
+  const checklistForm = document.getElementById("checklist-form");
+  if (checklistForm) {
+    checklistForm.addEventListener("change", () => { checklistDirty = true; });
+    checklistForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      const body = Object.fromEntries(checkCodes.map(code => [code, checklistForm.elements[code].checked]));
+      try { await apiRequest(`/api/components/${checklistForm.dataset.componentId}/plan/checklist`, { method: "PUT", body: JSON.stringify(body) }); checklistDirty = false; await loadSystems(); render(); }
+      catch (error) { checklistForm.querySelector(".form-message").textContent = error.message; }
+    });
+  }
+  const workFormElement = document.getElementById("work-form");
+  if (workFormElement) workFormElement.addEventListener("submit", async event => {
+    event.preventDefault();
+    const data = new FormData(workFormElement);
+    const body = Object.fromEntries(["name", "startDate", "endDate", "status", "downtimeStatus", "completedAt"].map(key => [key, data.get(key) || null]));
+    try {
+      const id = workFormElement.dataset.workId;
+      await apiRequest(id ? `/api/work-items/${id}` : `/api/components/${workFormElement.dataset.componentId}/plan/work-items`, { method: id ? "PUT" : "POST", body: JSON.stringify(body) });
+      await loadSystems(); location.hash = `#component/${workFormElement.dataset.componentId}`;
+    } catch (error) { workFormElement.querySelector(".form-message").textContent = error.message; }
+  });
   document.querySelectorAll("[data-delete-system]").forEach(button => button.addEventListener("click", async () => {
     const { deleteSystem: id, name } = button.dataset;
     if (!window.confirm(`システム「${name}」を削除します。削除すると元に戻せません。よろしいですか？`)) return;
@@ -298,6 +358,7 @@ function resolveView() {
   if (route === "annual") return annualPage(id, mode);
   if (route === "system") { const system = systems.find(s => s.id === id); if (system) return systemDetail(system); }
   if (route === "component") { const item = items.find(i => i.id === id); if (item) return componentDetail(item); }
+  if (route === "work-form") { const item = items.find(i => i.id === id); if (item) return workForm(item, mode) || { title: "対象が見つかりません", description: "", crumbs: [], content: "" }; }
   if (route === "system-form") {
     const system = systems.find(s => s.id === id);
     if (id === "new") return systemForm(null);
@@ -312,7 +373,7 @@ function resolveView() {
       if (item) return componentForm(item.system, item);
     }
   }
-  if (route === "system" || route === "component" || route === "system-form" || route === "component-form")
+  if (route === "system" || route === "component" || route === "system-form" || route === "component-form" || route === "work-form")
     return { title: "対象が見つかりません", description: "一覧に戻って内容を確認してください。", crumbs: [], content: '<section class="panel"><p class="empty-state">指定されたデータは存在しないか、読み込みに失敗しました。</p><a class="button-link" href="#systems">システム一覧へ戻る</a></section>' };
   return dashboard();
 }
@@ -325,15 +386,26 @@ function render() {
   document.getElementById("breadcrumb-links").innerHTML = view.crumbs.map(part => `<a href="${part.href}">${escapeHTML(part.text)}</a><span aria-hidden="true">/</span>`).join("");
   document.getElementById("view-content").innerHTML = view.content;
   const route = location.hash.slice(1).split("/")[0];
-  const selected = ["system", "component", "system-form", "component-form"].includes(route) ? "systems" : route === "dashboard-attention" ? "dashboard" : route || "dashboard";
+  const selected = ["system", "component", "system-form", "component-form", "work-form"].includes(route) ? "systems" : route === "dashboard-attention" ? "dashboard" : route || "dashboard";
   document.querySelectorAll("[data-view]").forEach(link => { if (link.dataset.view === selected) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   if (route === "systems") { renderSystemResults(); document.getElementById("system-search").addEventListener("input", event => renderSystemResults(event.target.value)); }
-  if (["system", "component", "system-form", "component-form"].includes(route)) attachFormHandlers();
+  if (["system", "component", "system-form", "component-form", "work-form"].includes(route)) attachFormHandlers();
   if (route === "annual") {
     document.getElementById("annual-system").addEventListener("change", event => { annualFilters.system = event.target.value; render(); });
     document.getElementById("annual-status").addEventListener("change", event => { annualFilters.status = event.target.value; render(); });
   }
   if (location.hash === "#dashboard-attention") document.getElementById("dashboard-attention")?.scrollIntoView();
 }
-addEventListener("hashchange", render);
+addEventListener("hashchange", () => {
+  if (restoringHash) { restoringHash = false; return; }
+  if (checklistDirty && !confirm("チェックリストが未保存です。移動しますか？")) {
+    restoringHash = true;
+    location.hash = previousHash;
+    return;
+  }
+  checklistDirty = false;
+  previousHash = location.hash;
+  render();
+});
+addEventListener("beforeunload", event => { if (checklistDirty) { event.preventDefault(); event.returnValue = ""; } });
 loadSystems().then(render);

@@ -1,13 +1,13 @@
 # DB設計書（初稿）
 
-本書は[要件定義書.md](./要件定義書.md)と[決定事項.md](./決定事項.md)に基づく。初回スキーマはレビュー後に確定し、Flywayで実装済み。2026/12/03に複数作業予定・期間日程・停止予定区分・状態遷移を追加決定したが、デザイン適用後のUI確認でデータ構造への追加要望を整理してからスキーマを確定する。以下の追加項目は現時点の設計案であり、実DBには未反映。確定後は既存マイグレーションを書き換えず、新しいFlywayマイグレーションを追加する。
+本書は[要件定義書.md](./要件定義書.md)と[決定事項.md](./決定事項.md)に基づく。初回スキーマはFlyway V1～V2、メモはV3、複数作業予定はV4で実装した。既存マイグレーションは書き換えない。
 
 ## 1. 設計方針
 
 - PostgreSQL 18を使用し、スキーマ変更はFlywayのSQLマイグレーションで管理する。
 - 主キーは単一DBのアプリ内識別子として `BIGINT GENERATED ALWAYS AS IDENTITY` を基本案とする。
 - 日付のみで扱う期限・予定日は `DATE`、記録日時はタイムゾーンを持つ `TIMESTAMPTZ` とする。
-- EOL対応期限と実施予定日は別の項目にする。対応状況は対応計画チェックリストから導出し、二重保存しない。
+- EOL対応期限と実施予定日は別の項目にする。対応状況は作業予定の状態から導出し、二重保存しない。
 - endoflife.dateの取得キャッシュと、製品ごとの手入力情報は別に保存する。
 
 ## 2. ER図（初期案）
@@ -59,10 +59,11 @@ erDiagram
     }
     PLANNED_WORK_ITEMS {
         bigint id PK
-        bigint response_plan_id FK
-        date planned_start_date
-        date planned_end_date
-        boolean is_confirmed
+        bigint plan_id FK
+        varchar name
+        date start_date
+        date end_date
+        varchar status
         varchar downtime_status
         date completed_at
     }
@@ -87,7 +88,7 @@ erDiagram
 | `system_dependencies` | `(system_id, depends_on_system_id)` 複合PK、自己依存禁止 | システム間依存 |
 | `lifecycle_api_cache` | `product_slug` PK、`response_body` JSONB、`fetched_at` TIMESTAMPTZ | 最後に正常取得した製品API応答。失敗時に上書きしない |
 | `response_plans` | `id` PK、`component_id` UNIQUE FK | 構成要素の対応計画。期限は構成要素のライフサイクル情報から導出 |
-| `planned_work_items` | `id` PK、`response_plan_id` FK、`planned_start_date`、`planned_end_date`、`is_confirmed`（初期値FALSE）、`downtime_status`（未確認／あり／なし）、任意の `completed_at` | 1つの対応計画に属する複数の単日・期間作業予定、確定状態、停止予定、担当者が入力した完了日 |
+| `planned_work_items` | `id` PK、`plan_id` FK、`name` VARCHAR(200)、`start_date`、`end_date`、`status`（TENTATIVE／CONFIRMED／POSTPONED／CANCELLED／COMPLETED）、`downtime_status`（UNCONFIRMED／YES／NO）、完了時のみ `completed_at` | 1つの対応計画に属する複数の単日・期間作業予定、状態、停止予定、担当者が入力した完了日 |
 | `plan_check_items` | `(plan_id, item_code)` 複合PK、`completed` NOT NULL DEFAULT FALSE、コードを固定4種類に制限 | 対応計画チェックリスト（短い表示では「計画チェックリスト」）の項目状態 |
 
 ## 4. 期限・状態の導出案
@@ -95,7 +96,8 @@ erDiagram
 - 対応期限は、紐づくAPIサイクルのEOL日、なければサポート終了日を使い、どちらもなければ手入力期限を使う。API対応づけがない場合も手入力期限を使う。
 - 作業予定がない場合は「未計画」、仮予定があれば「計画中」、確定済み未完了の予定が1つでもあれば「対応中」、すべての予定が完了入力済みなら「完了」とする。
 - 作業予定の確定と完了は担当者の操作で記録する。完了時は実際の完了日を記録し、予定日を過ぎただけでは完了扱いにしない。
-- 未計画アラートは対応計画の有無ではなく、作業予定が未登録かどうかで判定する。
+- 延期・中止は状況集計から除外する。有効な予定がなければ「未計画」、有効な予定がすべて完了なら「完了」とする。
+- 未計画アラートは対応計画の有無ではなく、有効な作業予定がないかどうかで判定する。延期・中止のみの場合も未計画とする。
 - 期限・計画状況や年度別一覧はアプリケーション層で導出し、DBに重複した状態値を持たせない。
 
 ## 5. 制約案
@@ -125,3 +127,9 @@ erDiagram
 - V3で `components.memo VARCHAR(2000) NOT NULL DEFAULT ''` を追加する。既存データは空文字で移行し、V1・V2は変更しない。
 - `component_dependencies` と `system_dependencies` はV1作成済みのテーブルを使用する。依存方向はAがBに依存するとき、Aを依存元、Bを依存先として登録する。
 - 構成要素間依存は既存の複合外部キーで同一システム内に制限する。両テーブルの複合主キーで重複を防ぎ、自己依存はDB制約とアプリケーション検証の両方で拒否する。
+
+## 9. Issue #3の追加変更
+
+- V4で `response_plans.planned_date` を廃止し、`planned_work_items` を追加した。予定期間は `start_date <= end_date`、状態と停止予定は固定コードに制限する。
+- 「延期」「中止」の追加に合わせ、確定フラグではなく単一の `status` 列で状態を管理する。`completed_at` は完了状態の場合にのみ必須とする。
+- 対応計画作成時はチェック4件を同一トランザクションで作成する。作業予定のある計画は削除を拒否し、先に作業予定を整理する。
