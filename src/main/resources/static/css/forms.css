@@ -8,6 +8,9 @@
 .form-panel legend{padding:0 6px}
 .inline-field,.action-group{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .inline-field input{width:110px}
+#product-search{width:min(100%,360px)}
+#product-slug{width:min(100%,360px)}
+.product-result{margin:0 6px 6px 0}
 .readonly-value{margin:0 0 6px;padding:10px 0}
 .action-group{justify-content:flex-end;margin-top:12px}
 .button-link{font:inherit;cursor:pointer;background:#fff}
