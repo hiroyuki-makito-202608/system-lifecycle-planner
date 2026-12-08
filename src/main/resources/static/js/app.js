@@ -7,7 +7,7 @@ let previousHash = location.hash;
 let restoringHash = false;
 const sampleToday = new Date().toLocaleDateString("sv-SE").replaceAll("-", "/");
 const checklistNames = ["動作検証", "リリース準備", "リリース判定", "リリース"];
-const note = '<p class="sample-note">画面の登録情報はローカルPostgreSQLに保存されます。外部APIからの取得は後続の実装範囲です。</p>';
+const note = '<p class="sample-note">登録情報とAPI取得結果はローカルPostgreSQLに保存されます。ライフサイクル情報の取得元と日時は構成要素詳細で確認できます。</p>';
 const checkCodes = ["OPERATIONAL_TEST", "RELEASE_PREPARATION", "RELEASE_DECISION", "RELEASE"];
 const workStates = { TENTATIVE: "仮", CONFIRMED: "確定", POSTPONED: "延期", CANCELLED: "中止", COMPLETED: "完了" };
 const downtimeStates = { UNCONFIRMED: "未確認", YES: "あり", NO: "なし" };
@@ -32,14 +32,14 @@ function toUiSystem(system) {
   return { id: String(system.id), name: system.name, alertMonths: system.alertLeadMonths,
     dependencies: system.dependencies || [], components: system.components.map(toUiComponent) };
 }
-async function loadSystems() {
+async function loadSystems(overrides = new Map()) {
   try {
     const response = await fetch("/api/systems");
     if (!response.ok) throw new Error("システム情報を読み込めませんでした。");
     systems = (await response.json()).map(toUiSystem);
     const slugs = [...new Set(systems.flatMap(system => system.components.map(component => component.product)).filter(Boolean))];
     const details = await Promise.all(slugs.map(async slug => {
-      try { return [slug, await apiRequest(`/api/lifecycle/products/${encodeURIComponent(slug)}`)]; }
+      try { return [slug, overrides.get(slug) || await apiRequest(`/api/lifecycle/products/${encodeURIComponent(slug)}`)]; }
       catch (error) { return [slug, { error: error.message }]; }
     }));
     const bySlug = new Map(details);
@@ -49,7 +49,8 @@ async function loadSystems() {
       if (detail?.error) { component.lifecycleError = detail.error; continue; }
       const cycle = detail?.cycles?.find(candidate => candidate.name === component.cycle);
       component.lifecycle = { label: detail.label, sourceUrl: detail.sourceUrl, fetchedAt: detail.fetchedAt,
-        eol: cycle?.eol || null, supportEnd: cycle?.supportEnd || null };
+        eol: cycle?.eol || null, supportEnd: cycle?.supportEnd || null, state: detail.state,
+        failureReason: detail.failureReason, checkedAt: detail.checkedAt };
       if (cycle?.eol || cycle?.supportEnd) {
         component.deadline = (cycle.eol || cycle.supportEnd).replaceAll("-", "/");
         component.deadlineBasis = cycle.eol ? "EOL日" : "サポート終了日";
@@ -106,7 +107,7 @@ function renderSystemResults(query = "") {
 }
 function systemDetail(system) {
   const rows = system.components.map(i => [itemLink(i, escapeHTML(i.name)), escapeHTML(i.version || "未設定"), escapeHTML(i.cycle || "未設定"), deadline(i), `${i.plans.length}件`, status(i.status), itemLink(i)]);
-  const cycleHelp = "ライフサイクル情報を確認する製品系列です。例：導入済み18.7の参照先は18系列です。";
+  const cycleHelp = "導入済み18.7なら、18系列のバージョン情報を参照します。";
   const planned = system.components.filter(i => i.plans.length);
   const calendar = planned.length ? `<div class="calendar-preview"><span>構成要素</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span>${planned.map(i => `<strong>${i.name}</strong><span class="calendar-bar ${i.plans[0].state === "仮" ? "tentative" : ""}">${i.plans[0].name}</span><span></span><span></span><span></span><span></span>`).join("")}</div>` : '<p class="empty-state">作業予定はありません。</p>';
   return { title: system.name, description: `未計画警告：期限の${system.alertMonths}か月前から ・ 構成要素 ${system.components.length}件`, crumbs: [{ text: "システム一覧", href: "#systems" }], content: `${note}<p class="guidance-note">${alertHelp}</p>
@@ -117,12 +118,20 @@ function systemDetail(system) {
       ${system.dependencies.length ? `<ul>${system.dependencies.map(dep => `<li><a href="#system/${dep.id}">${escapeHTML(dep.name)}</a> <button type="button" data-remove-system-dependency="${system.id}" data-depends-on="${dep.id}">解除</button></li>`).join("")}</ul>` : '<p class="muted">依存先は登録されていません。</p>'}
       <form class="dependency-form" data-kind="system" data-id="${system.id}"><label for="system-depends-on">依存先システム</label><select id="system-depends-on" name="dependsOnId" required><option value="">選択してください</option>${systems.filter(candidate => candidate.id !== system.id).map(candidate => `<option value="${candidate.id}">${escapeHTML(candidate.name)}</option>`).join("")}</select><button class="button-link" type="submit">依存先を追加</button><p class="form-message muted" aria-live="polite"></p></form></section>` };
 }
+function lifecycleNotice(item) {
+  if (!item.product) return '<p class="muted">バージョン情報の参照対象は未選択です。手入力期限を利用できます。</p>';
+  if (item.lifecycleError) return `<p class="error-message">最新のバージョン情報の取得に失敗：${escapeHTML(item.lifecycleError.replace(/[。.!]+$/, ""))}。${item.manualDeadline ? "表示中の期限は手入力値です。" : "対応期限は未設定です。"}</p>`;
+  const lifecycle = item.lifecycle;
+  const labels = { LIVE: "外部のバージョン情報DB（endoflife.date）から取得", CACHED: "24時間以内の保存データ", STALE: "古い保存データ（最新ではありません）", FIXED: "固定代替データ（最新ではありません）" };
+  const reason = lifecycle.failureReason ? ` 最新のバージョン情報の取得に失敗：${escapeHTML(lifecycle.failureReason)}` : "";
+  return `<p class="${lifecycle.state === "STALE" || lifecycle.state === "FIXED" ? "error-message" : "muted"}">${labels[lifecycle.state] || "取得状態未確認"}。${reason}${lifecycle.state === "FIXED" ? ` 確認日：${escapeHTML(lifecycle.checkedAt)}` : ""}</p>`;
+}
 function componentDetail(item) {
   const plans = item.plans.length ? table(["作業名", "予定期間", "状態", "停止予定", "実績", "操作"], item.plans.map(p => [escapeHTML(p.name), p.dates, p.state, p.stop, p.completedAt || "未完了", `<a href="#work-form/${item.id}/${p.id}">編集</a> <button type="button" data-delete-work="${p.id}">削除</button>`])) : '<p class="empty-state">作業予定はありません。</p>';
   const checklist = item.plan ? `<section class="panel"><h2>対応計画チェックリスト</h2><form id="checklist-form" data-component-id="${item.id}">${item.checklist.map((check, index) => `<label class="check-row"><input type="checkbox" name="${check.code}" ${check.completed ? "checked" : ""}> ${checklistNames[index]}</label>`).join("")}<p class="form-message" aria-live="polite"></p><button class="button-link" type="submit">チェックリストを保存</button></form></section>` : "";
   const cycleHelp = "ライフサイクル情報を確認する製品系列です。例：導入済み18.7の参照先は18系列です。";
   return { title: item.name, description: `所属：${escapeHTML(item.system.name)}`, crumbs: [{ text: "システム一覧", href: "#systems" }, { text: escapeHTML(item.system.name), href: `#system/${item.system.id}` }], content: `${note}<div class="section-heading"><h2>${escapeHTML(item.name)}</h2><div class="action-group"><a class="button-link" href="#component-form/${item.id}">編集</a><button class="button-link danger-button" type="button" data-delete-component="${item.id}" data-system-id="${item.system.id}" data-name="${escapeHTML(item.name)}">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>
-    <div class="detail-grid"><section class="panel"><h2>ライフサイクル情報</h2><dl class="facts"><dt>導入済みバージョン</dt><dd>${escapeHTML(item.version || "未設定")}</dd><dt>API製品</dt><dd>${escapeHTML(item.lifecycle?.label || item.product || "未設定")}${item.product ? `（${escapeHTML(item.product)}）` : ""}</dd><dt>対象バージョン系列<small class="field-help">${cycleHelp}</small></dt><dd>${escapeHTML(item.cycle || "未設定")}</dd><dt>EOL日</dt><dd>${escapeHTML(item.lifecycle ? item.lifecycle.eol || "未設定" : "未取得")}</dd><dt>サポート終了日</dt><dd>${escapeHTML(item.lifecycle ? item.lifecycle.supportEnd || "未設定" : "未取得")}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${escapeHTML(item.deadlineBasis || "未設定")}${item.deadlineBasis === "手入力" ? `：${escapeHTML(item.source || "情報源未設定")}` : ""}</dd><dt>API取得元</dt><dd>${item.lifecycle ? `<a href="${escapeHTML(item.lifecycle.sourceUrl)}" target="_blank" rel="noopener noreferrer">endoflife.date</a>` : "未取得"}</dd><dt>API取得日時</dt><dd>${escapeHTML(item.lifecycle?.fetchedAt || "未取得")}</dd><dt>手入力の確認日</dt><dd>${escapeHTML(item.checkedAt || "未設定")}</dd></dl>${item.lifecycleError ? `<p class="error-message">API取得失敗：${escapeHTML(item.lifecycleError.replace(/[。.!]+$/, ""))}。${item.manualDeadline ? "表示中の期限は手入力値です。" : "対応期限は未設定です。"}</p>` : ""}</section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">延期・中止の予定は集計対象外です。期限だけで完了にはなりません。</p></section></div>
+    <div class="detail-grid"><section class="panel"><div class="section-heading"><h2>バージョン情報</h2>${item.product ? `<button class="button-link" type="button" data-refresh-lifecycle="${escapeHTML(item.product)}">最新のバージョン情報を取得</button>` : ""}</div>${lifecycleNotice(item)}<p class="lifecycle-message" role="alert" aria-live="polite"></p><dl class="facts"><dt>参照対象</dt><dd>${escapeHTML(item.lifecycle?.label || item.product || "未設定")}${item.product ? `（${escapeHTML(item.product)}）` : ""}</dd><dt>情報取得元</dt><dd>${item.lifecycle ? `<a href="${escapeHTML(item.lifecycle.sourceUrl)}" target="_blank" rel="noopener noreferrer">endoflife.date</a>` : "未取得"}</dd><dt>情報取得日時</dt><dd>${escapeHTML(item.lifecycle?.fetchedAt || "未取得")}</dd><dt>導入済みバージョン</dt><dd>${escapeHTML(item.version || "未設定")}</dd><dt>対象バージョン系列 ${helpTip(`component-cycle-help-${item.id}`, "対象バージョン系列", cycleHelp)}</dt><dd>${escapeHTML(item.cycle || "未設定")}</dd><dt>EOL日</dt><dd>${escapeHTML(item.lifecycle ? item.lifecycle.eol || "未設定" : "未取得")}</dd><dt>サポート終了日</dt><dd>${escapeHTML(item.lifecycle ? item.lifecycle.supportEnd || "未設定" : "未取得")}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${escapeHTML(item.deadlineBasis || "未設定")}${item.deadlineBasis === "手入力" ? `：${escapeHTML(item.source || "情報源未設定")}` : ""}</dd><dt>手入力の確認日</dt><dd>${escapeHTML(item.checkedAt || "未設定")}</dd></dl></section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">延期・中止の予定は集計対象外です。期限だけで完了にはなりません。</p></section></div>
     <section class="panel"><div class="section-heading"><h2>作業予定</h2>${item.plan ? `<div class="action-group"><a class="button-link" href="#work-form/${item.id}/new">作業予定を追加</a><button class="button-link danger-button" type="button" data-delete-plan="${item.id}">計画を削除</button></div>` : `<button class="button-link primary-button" type="button" data-create-plan="${item.id}">対応計画を作成</button>`}</div><p class="plan-message" role="alert" aria-live="polite"></p>${plans}</section>${checklist}
     <section class="panel"><h2>構成要素メモ</h2><p>${escapeHTML(item.memo || "メモは未登録です。")}</p><a class="button-link" href="#component-form/${item.id}">メモを編集</a></section>
     <section class="panel"><h2>構成要素間依存（この構成要素が依存する先）</h2>
@@ -160,13 +169,13 @@ function componentForm(system, component = null) {
     content: `${note}<section class="panel form-panel"><form id="component-form" data-id="${editing ? component.id : ""}" data-system-id="${system.id}">
       <label>所属システム</label><p class="readonly-value">${escapeHTML(system.name)}</p>
       <label for="component-name">構成要素名 <span aria-hidden="true">*</span></label><input id="component-name" name="name" required maxlength="200" value="${value("name")}" autocomplete="off">
-      <label for="installed-version">導入済みバージョン</label><input id="installed-version" name="installedVersion" maxlength="100" value="${value("version")}">
       <label for="component-memo">構成要素メモ（2,000文字以内）</label><textarea id="component-memo" name="memo" maxlength="2000" rows="5">${value("memo")}</textarea><p class="muted"><span id="memo-count">${(component?.memo || "").length}</span> / 2,000文字</p>
       <fieldset><legend>ライフサイクル情報（任意）</legend>
-        <label for="product-search">API製品を検索</label><div class="inline-field"><input id="product-search" type="search" placeholder="例：PostgreSQL、Amazon Linux" autocomplete="off"><button class="button-link" id="search-product" type="button">検索</button></div>
+        <label for="product-search">バージョン情報の参照対象を検索</label><div class="inline-field"><input id="product-search" type="search" placeholder="例：PostgreSQL、Amazon Linux" autocomplete="off"><button class="button-link" id="search-product" type="button">検索</button></div>
         <p id="product-search-message" class="form-message" aria-live="polite"></p><div id="product-search-results"></div>
-        <label for="product-slug">選択したAPI製品slug</label><div class="inline-field"><input id="product-slug" name="productSlug" readonly value="${value("product")}"><button class="button-link" id="clear-product" type="button">選択を解除</button></div>
-        <label for="release-cycle">対象バージョン系列</label><select id="release-cycle" name="releaseCycle"><option value="${value("cycle")}">${value("cycle") || "製品を選択してください"}</option></select>
+        <label for="product-slug">選択した参照対象の識別子</label><div class="inline-field"><input id="product-slug" name="productSlug" readonly value="${value("product")}"><button class="button-link" id="clear-product" type="button">選択を解除</button></div>
+        <label for="installed-version">導入済みバージョン</label><input id="installed-version" name="installedVersion" maxlength="100" value="${value("version")}">
+        <label for="release-cycle">対象バージョン系列</label><select id="release-cycle" name="releaseCycle"><option value="${value("cycle")}">${value("cycle") || "参照対象を選択してください"}</option></select>
         <label for="manual-deadline">手入力の対応期限</label><input id="manual-deadline" name="manualDeadline" type="date" value="${component?.manualDeadline || ""}">
         <label for="manual-source">情報源</label><input id="manual-source" name="manualSource" maxlength="500" value="${value("source")}">
         <label for="manual-checked-at">確認日</label><input id="manual-checked-at" name="manualCheckedAt" type="date" value="${component?.checkedAt || ""}">
@@ -187,6 +196,17 @@ async function apiRequest(url, options = {}) {
   return payload;
 }
 function attachFormHandlers() {
+  document.querySelectorAll("[data-refresh-lifecycle]").forEach(button => button.addEventListener("click", async () => {
+    const slug = button.dataset.refreshLifecycle;
+    const message = document.querySelector(".lifecycle-message");
+    button.disabled = true;
+    message.textContent = "最新のバージョン情報を取得しています…";
+    try {
+      const detail = await apiRequest(`/api/lifecycle/products/${encodeURIComponent(slug)}/refresh`, { method: "POST" });
+      await loadSystems(new Map([[slug, detail]]));
+      render();
+    } catch (error) { message.textContent = error.message; button.disabled = false; }
+  }));
   document.querySelectorAll("[data-create-plan]").forEach(button => button.addEventListener("click", async () => {
     try { await apiRequest(`/api/components/${button.dataset.createPlan}/plan`, { method: "POST" }); await loadSystems(); render(); }
     catch (error) { document.querySelector(".plan-message").textContent = error.message; }
@@ -286,23 +306,24 @@ function attachFormHandlers() {
         const detail = await apiRequest(`/api/lifecycle/products/${encodeURIComponent(slug)}`);
         slugInput.value = detail.slug;
         cycleSelect.innerHTML = `<option value="">系列を選択してください</option>${detail.cycles.map(cycle => `<option value="${escapeHTML(cycle.name)}" ${cycle.name === selectedCycle ? "selected" : ""}>${escapeHTML(cycle.name)}（EOL ${escapeHTML(cycle.eol || "未設定")}／サポート終了 ${escapeHTML(cycle.supportEnd || "未設定")}）</option>`).join("")}`;
-        message.textContent = `${detail.label}の系列を選択してください。取得元：endoflife.date`;
+        const state = { LIVE: "外部のバージョン情報DBから取得", CACHED: "保存データ", STALE: "古い保存データ", FIXED: "固定代替データ" }[detail.state] || "取得状態未確認";
+        message.textContent = `${detail.label}の系列を選択してください。${state}・取得元：endoflife.date${detail.checkedAt ? `・確認日：${detail.checkedAt}` : ""}`;
       } catch (error) { message.textContent = error.message; }
     };
     document.getElementById("search-product").addEventListener("click", async () => {
       const query = productSearch.value.trim();
       if (query.length < 2) { message.textContent = "2文字以上で検索してください。"; return; }
-      message.textContent = "製品を検索しています…";
+      message.textContent = "バージョン情報の参照対象を検索しています…";
       try {
         const matches = await apiRequest(`/api/lifecycle/products?q=${encodeURIComponent(query)}`);
-        results.innerHTML = matches.length ? matches.map(product => `<button class="button-link product-result" type="button" data-product-slug="${escapeHTML(product.slug)}">${escapeHTML(product.label)}（${escapeHTML(product.slug)}）</button>`).join("") : '<p class="muted">該当する製品はありません。必要なら手入力期限を使ってください。</p>';
+        results.innerHTML = matches.length ? matches.map(product => `<button class="button-link product-result" type="button" data-product-slug="${escapeHTML(product.slug)}">${escapeHTML(product.label)}（${escapeHTML(product.slug)}）</button>`).join("") : '<p class="muted">該当する参照対象はありません。必要なら手入力期限を使ってください。</p>';
         message.textContent = `${matches.length}件表示`;
       } catch (error) { message.textContent = error.message; }
     });
     results.addEventListener("click", event => { const button = event.target.closest("[data-product-slug]"); if (button) showCycles(button.dataset.productSlug); });
     document.getElementById("clear-product").addEventListener("click", () => {
-      slugInput.value = ""; cycleSelect.innerHTML = '<option value="">製品を選択してください</option>';
-      message.textContent = "API製品の選択を解除しました。";
+      slugInput.value = ""; cycleSelect.innerHTML = '<option value="">参照対象を選択してください</option>';
+      message.textContent = "バージョン情報の参照対象の選択を解除しました。";
     });
     if (slugInput.value) showCycles(slugInput.value, cycleSelect.value);
   }

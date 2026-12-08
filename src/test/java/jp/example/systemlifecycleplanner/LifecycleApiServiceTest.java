@@ -10,7 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 
 class LifecycleApiServiceTest {
     private final ObjectMapper mapper = new ObjectMapper();
-    private final LifecycleApiService service = new LifecycleApiService(mapper);
+    private final LifecycleApiService service = new LifecycleApiService(mapper, null, url -> "");
 
     @Test
     void findsProductsByLabelSlugAndAlias() {

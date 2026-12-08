@@ -16,3 +16,8 @@
 - 公式v1の製品一覧 `https://endoflife.date/api/v1/products/` は `result[]` に `name`（slug）、`label`、`aliases` を返す。これらを製品検索に使用する。確認時の一覧総数は490件であり、恒久的な件数ではない。
 - 製品詳細の `result.releases[]` に `name`、`eolFrom`、`eoasFrom` がある。PostgreSQL `18` はEOL日 `2030-11-14`、Amazon Linux `2023` はEOL日 `2029-06-30`・サポート終了日 `2027-06-30` をローカルAPI経由で確認した。
 - この記録は確認時点の値。実画面では取得元と取得日時を併記し、API取得失敗時の保存済み／固定データ代替はIssue #5の対象とする。
+
+## 固定代替データ（2026/12/08に実装）
+
+- [lifecycle-fallback.json](../src/main/resources/lifecycle-fallback.json) に、2026/12/07確認のAmazon Linux `2023` とPostgreSQL `18` の系列・期限値のみを固定した。出典は各製品の公式v1応答で、確認時刻を併記する。
+- 固定代替は該当製品の正常保存データがなく、API取得にも失敗した場合に限る。固定値を最新情報として表示しない。その他の製品・系列については固定代替値を推測しない。

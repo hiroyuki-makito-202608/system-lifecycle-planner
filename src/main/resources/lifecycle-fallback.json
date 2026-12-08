@@ -1,0 +1,16 @@
+{
+  "postgresql": {
+    "checkedAt": "2026-12-07T00:08:06Z",
+    "sourceUrl": "https://endoflife.date/api/v1/products/postgresql/",
+    "response": {"result": {"name": "postgresql", "label": "PostgreSQL", "releases": [
+      {"name": "18", "eolFrom": "2030-11-14", "eoasFrom": null}
+    ]}}
+  },
+  "amazon-linux": {
+    "checkedAt": "2026-12-07T00:08:06Z",
+    "sourceUrl": "https://endoflife.date/api/v1/products/amazon-linux/",
+    "response": {"result": {"name": "amazon-linux", "label": "Amazon Linux", "releases": [
+      {"name": "2023", "eolFrom": "2029-06-30", "eoasFrom": "2027-06-30"}
+    ]}}
+  }
+}
