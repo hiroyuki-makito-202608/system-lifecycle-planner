@@ -1,24 +1,39 @@
 // 初回提出用の固定仮データ。画面に示す期限と件数は実際のAPI・DBとは連動しない。
-const systems = [
-  { id: "sales", name: "販売管理", alertMonths: 12, dependency: "identity", components: [
-    { id: "sales-os", name: "Amazon Linux", version: "2023", product: "amazon-linux", cycle: "2023", deadline: "2029/06/30", source: "EOL日", status: "未計画", plans: [], memo: "更新計画はこれから検討する。" },
-    { id: "sales-db", name: "PostgreSQL", version: "18.7", product: "postgresql", cycle: "18", deadline: "2030/11/14", source: "EOL日", status: "対応中", plans: [{ name: "更新手順の確認", dates: "2027/01/19～01/20", start: "2027/01/19", end: "2027/01/20", state: "確定", stop: "未確認" }], checklist: [true, true, false, false], memo: "次期更新時の互換性を事前検証する。" },
-    { id: "sales-batch", name: "販売管理バッチ", version: "1.4", deadline: "2027/03/31", source: "手入力", status: "計画中", plans: [{ name: "バッチ改修", dates: "2027/02/10～02/12", start: "2027/02/10", end: "2027/02/12", state: "仮", stop: "なし" }, { name: "切替確認", dates: "2027/03/15", start: "2027/03/15", end: "2027/03/15", state: "仮", stop: "未確認" }], memo: "夜間処理の停止可能時間を確認する。" }
-  ] },
-  { id: "portal", name: "顧客ポータル", alertMonths: 6, dependency: "identity", components: [
-    { id: "portal-gateway", name: "APIゲートウェイ", version: "2.3", deadline: "2026/11/30", source: "手入力", status: "未計画", plans: [], memo: "期限超過の表示例。" },
-    { id: "portal-web", name: "Webサーバー", version: "1.0", deadline: "2027/04/30", source: "手入力", status: "未計画", plans: [], memo: "警告期間内の表示例。" },
-    { id: "portal-cache", name: "キャッシュ設定", version: "未確認", deadline: null, status: "未計画", plans: [], memo: "ライフサイクル情報は未設定。" }
-  ] },
-  { id: "identity", name: "社内認証基盤", alertMonths: 12, dependency: null, components: [
-    { id: "identity-core", name: "認証モジュール", version: "3.2", deadline: "2027/08/31", source: "手入力", status: "完了", plans: [{ name: "更新作業", dates: "2026/10/05", start: "2026/10/05", end: "2026/10/05", state: "完了", stop: "あり" }], checklist: [true, true, true, true], memo: "更新作業は完了済み。" }
-  ] }
-];
-const items = systems.flatMap(system => system.components.map(component => ({ ...component, system })));
-const sampleToday = "2026/12/07";
+let systems = [];
+let items = [];
+let dataError = "";
+const sampleToday = new Date().toLocaleDateString("sv-SE").replaceAll("-", "/");
 const checklistNames = ["動作検証", "リリース準備", "リリース判定", "リリース"];
-const note = '<p class="sample-note">画面確認用の仮データです。期限・取得日・件数は実際のAPIやDBと連動していません。</p>';
+const note = '<p class="sample-note">画面の登録情報はローカルPostgreSQLに保存されます。外部APIからの取得と対応計画の保存は後続の実装範囲です。</p>';
 const alertHelp = "未計画は作業予定が登録されていない状態です。期限前の警告は、システムごとに設定した期間から表示します。";
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+}
+function toUiComponent(component) {
+  const deadlineValue = component.manualDeadline ? component.manualDeadline.replaceAll("-", "/") : null;
+  return { id: String(component.id), systemId: String(component.systemId), systemName: component.systemName,
+    name: component.name, version: component.installedVersion, product: component.productSlug, cycle: component.releaseCycle,
+    deadline: deadlineValue, source: component.manualSource, checkedAt: component.manualCheckedAt,
+    status: "未計画", plans: [], memo: "" };
+}
+function toUiSystem(system) {
+  return { id: String(system.id), name: system.name, alertMonths: system.alertLeadMonths,
+    dependency: null, components: system.components.map(toUiComponent) };
+}
+async function loadSystems() {
+  try {
+    const response = await fetch("/api/systems");
+    if (!response.ok) throw new Error("システム情報を読み込めませんでした。");
+    systems = (await response.json()).map(toUiSystem);
+    items = systems.flatMap(system => system.components.map(component => ({ ...component, system })));
+    dataError = "";
+  } catch (error) {
+    systems = [];
+    items = [];
+    dataError = `${error.message} PostgreSQLへの接続とアプリの起動状態を確認してください。`;
+  }
+}
 
 function status(value) {
   const styles = { "未計画": "unplanned", "計画中": "planning", "対応中": "active", "完了": "done" };
@@ -44,40 +59,154 @@ function dashboard() {
   const attention = [...overdue, ...warning];
   const upcoming = items.filter(i => i.deadline && i.deadline >= sampleToday && i.status !== "完了").sort((a, b) => a.deadline.localeCompare(b.deadline)).slice(0, 3);
   return { title: "ダッシュボード", description: "期限と対応状況を確認する入口です。", crumbs: [], content: `${note}
-    <div class="card-grid"><a class="panel summary-card" href="#dashboard-attention"><h2>期限超過・未計画</h2><p class="metric danger-text">${overdue.length}件</p></a><a class="panel summary-card" href="#dashboard-attention"><h2>警告期間内・未計画</h2><p class="metric warning-text">${warning.length}件</p></a><a class="panel summary-card" href="#systems"><h2>対応中</h2><p class="metric">${active.length}件</p></a></div>
+    ${dataError ? `<p class="error-message" role="alert">${escapeHTML(dataError)}</p>` : ""}<div class="card-grid"><a class="panel summary-card" href="#dashboard-attention"><h2>期限超過・未計画</h2><p class="metric danger-text">${overdue.length}件</p></a><a class="panel summary-card" href="#dashboard-attention"><h2>警告期間内・未計画</h2><p class="metric warning-text">${warning.length}件</p></a><a class="panel summary-card" href="#systems"><h2>対応中</h2><p class="metric">${active.length}件</p></a></div>
     <p class="guidance-note">${alertHelp}</p>
-    <section class="panel" id="dashboard-attention"><div class="section-heading"><h2>要対応の項目</h2><a href="#annual">年度別対応を見る →</a></div>${table(["システム", "構成要素", "対応期限", "状況", ""], attention.map(i => [`<a href="#system/${i.system.id}">${i.system.name}</a>`, i.name, deadline(i), `${i.deadline < sampleToday ? '<span class="status status-overdue">期限超過</span> ' : ""}${status(i.status)}`, itemLink(i)]))}</section>
-    <section class="panel"><div class="section-heading"><h2>直近の対応期限</h2><a href="#annual">年度別対応を見る →</a></div>${table(["期限", "システム", "構成要素", "次の作業予定", "状況"], upcoming.map(i => [i.deadline, i.system.name, itemLink(i, i.name), i.plans[0]?.dates || "未設定", status(i.status)]))}</section>` };
+    <section class="panel" id="dashboard-attention"><div class="section-heading"><h2>要対応の項目</h2><a href="#annual">年度別対応を見る →</a></div>${table(["システム", "構成要素", "対応期限", "状況", ""], attention.map(i => [`<a href="#system/${i.system.id}">${escapeHTML(i.system.name)}</a>`, escapeHTML(i.name), deadline(i), `${i.deadline < sampleToday ? '<span class="status status-overdue">期限超過</span> ' : ""}${status(i.status)}`, itemLink(i)]))}</section>
+    <section class="panel"><div class="section-heading"><h2>直近の対応期限</h2><a href="#annual">年度別対応を見る →</a></div>${table(["期限", "システム", "構成要素", "次の作業予定", "状況"], upcoming.map(i => [i.deadline, escapeHTML(i.system.name), itemLink(i, escapeHTML(i.name)), i.plans[0]?.dates || "未設定", status(i.status)]))}</section>` };
 }
 function systemList() {
-  return { title: "システム一覧", description: "登録済みシステムを探し、詳細を確認します。", crumbs: [], content: `${note}<section class="panel"><div class="section-heading"><h2>登録済みシステム</h2><span class="muted">登録操作は最終版で実装</span></div><label class="search-label" for="system-search">システム名で検索</label><input id="system-search" type="search" placeholder="システム名を入力" autocomplete="off"><p id="search-count" class="muted" aria-live="polite"></p><div id="system-results"></div></section>` };
+  return { title: "システム一覧", description: "登録済みシステムを探し、詳細を確認します。", crumbs: [], content: `${note}<section class="panel"><div class="section-heading"><h2>登録済みシステム</h2><a class="button-link" href="#system-form/new">システム登録</a></div>${dataError ? `<p class="error-message" role="alert">${escapeHTML(dataError)}</p>` : ""}<label class="search-label" for="system-search">システム名で検索</label><input id="system-search" type="search" placeholder="システム名を入力" autocomplete="off"><p id="search-count" class="muted" aria-live="polite"></p><div id="system-results"></div></section>` };
 }
 function renderSystemResults(query = "") {
+  if (!document.getElementById("system-results")) return;
   const results = systems.filter(system => system.name.includes(query.trim()));
   document.getElementById("search-count").textContent = `${results.length}件のシステム`;
   document.getElementById("system-results").innerHTML = results.length ? table(["システム名", "構成要素数", "未計画", "警告開始期間", ""], results.map(system => [
-    `<a href="#system/${system.id}">${system.name}</a>`, `${system.components.length}件`, `${system.components.filter(i => i.deadline && i.status === "未計画").length}件`, `${system.alertMonths}か月前`, `<a href="#system/${system.id}">詳細を見る</a>`
-  ])) : '<p class="empty-state">該当するシステムはありません。検索語を変えてください。</p>';
+    `<a href="#system/${system.id}">${escapeHTML(system.name)}</a>`, `${system.components.length}件`, `${system.components.filter(i => i.deadline && i.status === "未計画").length}件`, `${system.alertMonths}か月前`, `<a href="#system/${system.id}">詳細を見る</a>`
+  ])) : '<div class="empty-state"><p>該当するシステムはありません。</p><a href="#system-form/new">システムを登録する</a></div>';
 }
 function systemDetail(system) {
-  const rows = system.components.map(i => [itemLink(i, i.name), i.version || "未設定", i.cycle || "未設定", deadline(i), `${i.plans.length}件`, status(i.status), itemLink(i)]);
+  const rows = system.components.map(i => [itemLink(i, escapeHTML(i.name)), escapeHTML(i.version || "未設定"), escapeHTML(i.cycle || "未設定"), deadline(i), `${i.plans.length}件`, status(i.status), itemLink(i)]);
   const cycleHelp = "ライフサイクル情報を確認する製品系列です。例：導入済み18.7の参照先は18系列です。";
-  const dependency = systems.find(s => s.id === system.dependency);
   const planned = system.components.filter(i => i.plans.length);
   const calendar = planned.length ? `<div class="calendar-preview"><span>構成要素</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span>${planned.map(i => `<strong>${i.name}</strong><span class="calendar-bar ${i.plans[0].state === "仮" ? "tentative" : ""}">${i.plans[0].name}</span><span></span><span></span><span></span><span></span>`).join("")}</div>` : '<p class="empty-state">作業予定はありません。</p>';
   return { title: system.name, description: `未計画警告：期限の${system.alertMonths}か月前から ・ 構成要素 ${system.components.length}件`, crumbs: [{ text: "システム一覧", href: "#systems" }], content: `${note}<p class="guidance-note">${alertHelp}</p>
-    <section class="panel"><div class="section-heading"><h2>構成要素一覧</h2><span class="muted">登録操作は最終版で実装</span></div>${table(["構成要素", "導入済み", `対象バージョン系列 ${helpTip("cycle-table-help", "対象バージョン系列", cycleHelp)}`, "対応期限", "予定数", "状況", ""], rows)}</section>
+    <section class="panel"><div class="section-heading"><div><h2>${escapeHTML(system.name)}</h2><p class="muted">未計画警告：期限の${system.alertMonths}か月前から</p></div><div class="action-group"><a class="button-link" href="#system-form/${system.id}">編集</a><a class="button-link" href="#component-form/new/${system.id}">構成要素を追加</a><button class="button-link danger-button" type="button" data-delete-system="${system.id}" data-name="${escapeHTML(system.name)}">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>${dataError ? `<p class="error-message" role="alert">${escapeHTML(dataError)}</p>` : ""}
+    ${rows.length ? table(["構成要素", "導入済み", `対象バージョン系列 ${helpTip("cycle-table-help", "対象バージョン系列", cycleHelp)}`, "対応期限", "予定数", "状況", ""], rows) : '<p class="empty-state">構成要素はまだありません。<a href="#component-form/new/' + system.id + '">構成要素を追加する</a></p>'}</section>
     <section class="panel"><div class="section-heading"><h2>作業予定カレンダー</h2><span class="static-label">完成イメージ・操作不可</span></div><p class="muted">曜日と横棒の位置はレイアウト例です。日／週表示と実際の日付配置は後続工程で実装します。</p>${calendar}</section>
-    <section class="panel"><h2>システム間依存（このシステムが依存する先）</h2>${dependency ? `<a href="#system/${dependency.id}">${dependency.name} →</a>` : '<p class="muted">登録なし</p>'}</section>` };
+    <section class="panel"><h2>システム間依存（このシステムが依存する先）</h2><p class="muted">依存関係の登録は後続工程で実装します。</p></section>` };
 }
 function componentDetail(item) {
   const plans = item.plans.length ? table(["作業名", "予定期間", "状態", "停止予定", "実績"], item.plans.map(p => [p.name, p.dates, p.state, p.stop, p.state === "完了" ? "完了入力済み" : "未完了"])) : '<p class="empty-state">作業予定はありません。</p>';
   const checklist = item.checklist ? `<section class="panel"><h2>対応計画チェックリスト</h2><ul class="checklist">${item.checklist.map((done, index) => `<li><span class="status status-${done ? "done" : "unplanned"}">${done ? "完了" : "未着手"}</span> ${checklistNames[index]}</li>`).join("")}</ul><p class="muted">状態変更と保存は最終版で実装します。</p></section>` : "";
   const cycleHelp = "ライフサイクル情報を確認する製品系列です。例：導入済み18.7の参照先は18系列です。";
-  return { title: item.name, description: `所属：${item.system.name}`, crumbs: [{ text: "システム一覧", href: "#systems" }, { text: item.system.name, href: `#system/${item.system.id}` }], content: `${note}
-    <div class="detail-grid"><section class="panel"><h2>ライフサイクル情報</h2><dl class="facts"><dt>導入済みバージョン</dt><dd>${item.version || "未設定"}</dd><dt>API製品</dt><dd>${item.product || "未設定"}</dd><dt>対象バージョン系列<small class="field-help">${cycleHelp}</small></dt><dd>${item.cycle || "未設定"}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${item.source || "未設定"}</dd><dt>情報取得日</dt><dd>仮データのため該当なし</dd></dl></section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">最終版では作業予定と担当者の完了入力から判定します。</p></section></div>
+  return { title: item.name, description: `所属：${escapeHTML(item.system.name)}`, crumbs: [{ text: "システム一覧", href: "#systems" }, { text: escapeHTML(item.system.name), href: `#system/${item.system.id}` }], content: `${note}<div class="section-heading"><h2>${escapeHTML(item.name)}</h2><div class="action-group"><a class="button-link" href="#component-form/${item.id}">編集</a><button class="button-link danger-button" type="button" data-delete-component="${item.id}" data-system-id="${item.system.id}" data-name="${escapeHTML(item.name)}">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>
+    <div class="detail-grid"><section class="panel"><h2>ライフサイクル情報</h2><dl class="facts"><dt>導入済みバージョン</dt><dd>${escapeHTML(item.version || "未設定")}</dd><dt>API製品</dt><dd>${escapeHTML(item.product || "未設定")}</dd><dt>対象バージョン系列<small class="field-help">${cycleHelp}</small></dt><dd>${escapeHTML(item.cycle || "未設定")}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${escapeHTML(item.source || "未設定")}</dd><dt>確認日</dt><dd>${escapeHTML(item.checkedAt || "未設定")}</dd></dl></section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">最終版では作業予定と担当者の完了入力から判定します。</p></section></div>
     <section class="panel"><div class="section-heading"><h2>作業予定</h2><span class="muted">追加・完了入力は最終版で実装</span></div>${plans}</section>${checklist}
-    <section class="panel"><div class="section-heading"><h2>構成要素メモ</h2><span class="static-label">表示イメージ・編集不可</span></div><p>${item.memo}</p></section><section class="panel"><h2>構成要素間依存</h2><p class="muted">依存関係の表示は後続工程で追加します。</p></section>` };
+    <section class="panel"><div class="section-heading"><h2>構成要素メモ</h2><span class="static-label">メモ登録は後続工程で実装</span></div><p>${escapeHTML(item.memo || "メモは未登録です。")}</p></section><section class="panel"><h2>構成要素間依存</h2><p class="muted">依存関係の表示は後続工程で追加します。</p></section>` };
+}
+function systemForm(system) {
+  const editing = Boolean(system);
+  return { title: editing ? "システム編集" : "システム登録", description: "システム情報はローカルPostgreSQLに保存されます。", crumbs: [{ text: "システム一覧", href: "#systems" }],
+    content: `${note}<section class="panel form-panel"><form id="system-form" data-id="${editing ? system.id : ""}">
+      <label for="system-name">システム名 <span aria-hidden="true">*</span></label><input id="system-name" name="name" required maxlength="200" value="${editing ? escapeHTML(system.name) : ""}" autocomplete="off">
+      <label for="alert-months">未計画アラートの開始時期</label><div class="inline-field"><span>対応期限の</span><input id="alert-months" name="alertLeadMonths" type="number" min="0" step="1" value="${editing ? system.alertMonths : 12}" required><span>か月前から通知する</span></div>
+      <p class="form-message muted" aria-live="polite"></p><div class="action-group"><a class="button-link" href="${editing ? `#system/${system.id}` : "#systems"}">キャンセル</a><button class="button-link primary-button" type="submit">${editing ? "保存" : "登録"}</button></div>
+    </form></section>` };
+}
+function componentForm(system, component = null) {
+  const editing = Boolean(component);
+  const value = key => escapeHTML(component?.[key] || "");
+  return { title: editing ? "構成要素編集" : "構成要素登録", description: `${escapeHTML(system.name)}に所属する構成要素の情報を保存します。`, crumbs: [{ text: "システム一覧", href: "#systems" }, { text: escapeHTML(system.name), href: `#system/${system.id}` }],
+    content: `${note}<section class="panel form-panel"><form id="component-form" data-id="${editing ? component.id : ""}" data-system-id="${system.id}">
+      <label>所属システム</label><p class="readonly-value">${escapeHTML(system.name)}</p>
+      <label for="component-name">構成要素名 <span aria-hidden="true">*</span></label><input id="component-name" name="name" required maxlength="200" value="${value("name")}" autocomplete="off">
+      <label for="installed-version">導入済みバージョン</label><input id="installed-version" name="installedVersion" maxlength="100" value="${value("version")}">
+      <fieldset><legend>ライフサイクル情報（任意）</legend>
+        <label for="product-slug">API製品slug</label><input id="product-slug" name="productSlug" maxlength="200" value="${value("product")}">
+        <label for="release-cycle">リリースサイクル</label><input id="release-cycle" name="releaseCycle" maxlength="100" value="${value("cycle")}">
+        <label for="manual-deadline">手入力の対応期限</label><input id="manual-deadline" name="manualDeadline" type="date" value="${component?.deadline ? component.deadline.replaceAll("/", "-") : ""}">
+        <label for="manual-source">情報源</label><input id="manual-source" name="manualSource" maxlength="500" value="${value("source")}">
+        <label for="manual-checked-at">確認日</label><input id="manual-checked-at" name="manualCheckedAt" type="date" value="${component?.checkedAt || ""}">
+      </fieldset>
+      <p class="form-message muted" aria-live="polite"></p><div class="action-group"><a class="button-link" href="${editing ? `#component/${component.id}` : `#system/${system.id}`}">キャンセル</a><button class="button-link primary-button" type="submit">${editing ? "保存" : "登録"}</button></div>
+    </form></section>` };
+}
+async function apiRequest(url, options = {}) {
+  const headers = { "Content-Type": "application/json", ...options.headers };
+  if (options.method && !["GET", "HEAD", "OPTIONS"].includes(options.method.toUpperCase())) {
+    const csrfResponse = await fetch("/api/csrf");
+    if (!csrfResponse.ok) throw new Error("安全確認トークンを取得できませんでした。ページを再読み込みしてください。");
+    headers["X-XSRF-TOKEN"] = (await csrfResponse.json()).token;
+  }
+  const response = await fetch(url, { ...options, headers });
+  const payload = response.status === 204 ? null : await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.message || "保存に失敗しました。入力内容を確認してください。");
+  return payload;
+}
+function attachFormHandlers() {
+  document.querySelectorAll("[data-delete-system]").forEach(button => button.addEventListener("click", async () => {
+    const { deleteSystem: id, name } = button.dataset;
+    if (!window.confirm(`システム「${name}」を削除します。削除すると元に戻せません。よろしいですか？`)) return;
+    button.disabled = true;
+    const message = document.querySelector(".delete-message");
+    try {
+      await apiRequest(`/api/systems/${id}`, { method: "DELETE" });
+      await loadSystems();
+      location.hash = "#systems";
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "delete-message error-message";
+      button.disabled = false;
+    }
+  }));
+  document.querySelectorAll("[data-delete-component]").forEach(button => button.addEventListener("click", async () => {
+    const { deleteComponent: id, systemId, name } = button.dataset;
+    if (!window.confirm(`構成要素「${name}」を削除します。削除すると元に戻せません。よろしいですか？`)) return;
+    button.disabled = true;
+    const message = document.querySelector(".delete-message");
+    try {
+      await apiRequest(`/api/components/${id}`, { method: "DELETE" });
+      await loadSystems();
+      location.hash = `#system/${systemId}`;
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "delete-message error-message";
+      button.disabled = false;
+    }
+  }));
+  const systemFormElement = document.getElementById("system-form");
+  if (systemFormElement) systemFormElement.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = form.querySelector(".form-message");
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    message.textContent = "保存しています…";
+    const formData = new FormData(form);
+    const body = { name: formData.get("name"), alertLeadMonths: Number(formData.get("alertLeadMonths")) };
+    try {
+      const id = form.dataset.id;
+      const saved = await apiRequest(id ? `/api/systems/${id}` : "/api/systems", { method: id ? "PUT" : "POST", body: JSON.stringify(body) });
+      await loadSystems();
+      location.hash = `#system/${saved.id}`;
+    } catch (error) {
+      message.textContent = error.message;
+      button.disabled = false;
+      message.className = "form-message error-message";
+    }
+  });
+  const componentFormElement = document.getElementById("component-form");
+  if (componentFormElement) componentFormElement.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = form.querySelector(".form-message");
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    message.textContent = "保存しています…";
+    const formData = new FormData(form);
+    const body = Object.fromEntries(["name", "productSlug", "releaseCycle", "installedVersion", "manualDeadline", "manualSource", "manualCheckedAt"].map(key => [key, formData.get(key) || null]));
+    try {
+      const id = form.dataset.id;
+      const saved = await apiRequest(id ? `/api/components/${id}` : `/api/systems/${form.dataset.systemId}/components`, { method: id ? "PUT" : "POST", body: JSON.stringify(body) });
+      await loadSystems();
+      location.hash = `#component/${saved.id}`;
+    } catch (error) {
+      message.textContent = error.message;
+      button.disabled = false;
+      message.className = "form-message error-message";
+    }
+  });
 }
 const annualFilters = { system: "all", status: "all" };
 function currentFiscalYear() {
@@ -98,7 +227,7 @@ function annualCalendarRows(item, year) {
     return "";
   });
   const label = `${item.system.name}／${item.name}`;
-  const rows = [[itemLink(item, label), ...makeCells(null)]];
+  const rows = [[itemLink(item, escapeHTML(label)), ...makeCells(null)]];
   for (const plan of item.plans) {
     if (plan.start <= `${year + 1}/03/31` && plan.end >= `${year}/04/01`) rows.push([`<span class="annual-row-note">${plan.name}</span>`, ...makeCells(plan)]);
   }
@@ -114,12 +243,12 @@ function annualPage(yearValue, modeValue) {
   const selected = inYear.filter(item =>
     (annualFilters.system === "all" || item.system.id === annualFilters.system) &&
     (annualFilters.status === "all" || item.status === annualFilters.status));
-  const systemOptions = systems.map(system => `<option value="${system.id}" ${annualFilters.system === system.id ? "selected" : ""}>${system.name}</option>`).join("");
+  const systemOptions = systems.map(system => `<option value="${system.id}" ${annualFilters.system === system.id ? "selected" : ""}>${escapeHTML(system.name)}</option>`).join("");
   const statusOptions = ["未計画", "計画中", "対応中", "完了"].map(value => `<option value="${value}" ${annualFilters.status === value ? "selected" : ""}>${value}</option>`).join("");
   const months = Array.from({ length: 12 }, (_, index) => `${fiscalMonth(year, index).month}月`);
   const schedule = selected.length ? table(["システム／構成要素", ...months], selected.flatMap(item => annualCalendarRows(item, year))) : '<p class="empty-state">選択した年度・条件に該当する構成要素はありません。年度や絞り込みを変更してください。</p>';
   const list = selected.length ? table(["システム", "構成要素", "対応期限", "作業予定", "状況", ""], selected.map(item => [
-    `<a href="#system/${item.system.id}">${item.system.name}</a>`, item.name, item.deadline,
+    `<a href="#system/${item.system.id}">${escapeHTML(item.system.name)}</a>`, escapeHTML(item.name), item.deadline,
     item.plans.length ? item.plans.map(plan => `${plan.name}（${plan.dates}・${plan.state}）`).join("<br>") : "未設定",
     status(item.status), itemLink(item)
   ])) : '<p class="empty-state">選択した年度・条件に該当する構成要素はありません。年度や絞り込みを変更してください。</p>';
@@ -138,6 +267,22 @@ function resolveView() {
   if (route === "annual") return annualPage(id, mode);
   if (route === "system") { const system = systems.find(s => s.id === id); if (system) return systemDetail(system); }
   if (route === "component") { const item = items.find(i => i.id === id); if (item) return componentDetail(item); }
+  if (route === "system-form") {
+    const system = systems.find(s => s.id === id);
+    if (id === "new") return systemForm(null);
+    if (system) return systemForm(system);
+  }
+  if (route === "component-form") {
+    if (id === "new") {
+      const system = systems.find(s => s.id === mode);
+      if (system) return componentForm(system);
+    } else {
+      const item = items.find(i => i.id === id);
+      if (item) return componentForm(item.system, item);
+    }
+  }
+  if (route === "system" || route === "component" || route === "system-form" || route === "component-form")
+    return { title: "対象が見つかりません", description: "一覧に戻って内容を確認してください。", crumbs: [], content: '<section class="panel"><p class="empty-state">指定されたデータは存在しないか、読み込みに失敗しました。</p><a class="button-link" href="#systems">システム一覧へ戻る</a></section>' };
   return dashboard();
 }
 function render() {
@@ -146,12 +291,13 @@ function render() {
   document.getElementById("page-title").textContent = view.title;
   document.getElementById("page-description").textContent = view.description;
   document.getElementById("breadcrumb-current").textContent = view.title;
-  document.getElementById("breadcrumb-links").innerHTML = view.crumbs.map(part => `<a href="${part.href}">${part.text}</a><span aria-hidden="true">/</span>`).join("");
+  document.getElementById("breadcrumb-links").innerHTML = view.crumbs.map(part => `<a href="${part.href}">${escapeHTML(part.text)}</a><span aria-hidden="true">/</span>`).join("");
   document.getElementById("view-content").innerHTML = view.content;
   const route = location.hash.slice(1).split("/")[0];
-  const selected = route === "system" || route === "component" ? "systems" : route === "dashboard-attention" ? "dashboard" : route || "dashboard";
+  const selected = ["system", "component", "system-form", "component-form"].includes(route) ? "systems" : route === "dashboard-attention" ? "dashboard" : route || "dashboard";
   document.querySelectorAll("[data-view]").forEach(link => { if (link.dataset.view === selected) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   if (route === "systems") { renderSystemResults(); document.getElementById("system-search").addEventListener("input", event => renderSystemResults(event.target.value)); }
+  if (["system", "component", "system-form", "component-form"].includes(route)) attachFormHandlers();
   if (route === "annual") {
     document.getElementById("annual-system").addEventListener("change", event => { annualFilters.system = event.target.value; render(); });
     document.getElementById("annual-status").addEventListener("change", event => { annualFilters.status = event.target.value; render(); });
@@ -159,4 +305,4 @@ function render() {
   if (location.hash === "#dashboard-attention") document.getElementById("dashboard-attention")?.scrollIntoView();
 }
 addEventListener("hashchange", render);
-render();
+loadSystems().then(render);

@@ -1,0 +1,20 @@
+.form-panel{max-width:760px}
+.form-panel form{display:grid;gap:10px}
+.form-panel label,.form-panel legend{font-weight:600}
+.form-panel input{width:100%;min-height:42px;padding:8px 10px;border:1px solid #98a8ba;border-radius:8px;font:inherit}
+.form-panel input:focus{outline:3px solid #b2ddff;border-color:#1570ef}
+.form-panel fieldset{display:grid;gap:10px;margin:8px 0;padding:18px;border:1px solid #d8e2ec;border-radius:8px}
+.form-panel legend{padding:0 6px}
+.inline-field,.action-group{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.inline-field input{width:110px}
+.readonly-value{margin:0 0 6px;padding:10px 0}
+.action-group{justify-content:flex-end;margin-top:12px}
+.button-link{font:inherit;cursor:pointer;background:#fff}
+.primary-button{border-color:#175cd3;background:#175cd3;color:#fff}
+.primary-button:hover{background:#1849a9;color:#fff}
+.primary-button:disabled{opacity:.65;cursor:wait}
+.danger-button{border-color:#b42318;color:#b42318}
+.danger-button:hover{background:#fef3f2;color:#912018}
+.danger-button:disabled{opacity:.65;cursor:wait}
+.form-message{min-height:1em;margin:6px 0 0}
+.error-message{padding:10px 12px;border-left:4px solid #b42318;background:#fef3f2;color:#912018}

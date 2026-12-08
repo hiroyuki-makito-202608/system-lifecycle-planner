@@ -1,0 +1,267 @@
+package jp.example.systemlifecycleplanner;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api")
+class SystemApiController {
+    private final SystemDataService service;
+
+    SystemApiController(SystemDataService service) {
+        this.service = service;
+    }
+
+    @GetMapping("/csrf")
+    Map<String, String> csrfToken(CsrfToken token) {
+        return Map.of("token", token.getToken());
+    }
+
+    @GetMapping("/systems")
+    List<SystemResponse> listSystems() {
+        return service.listSystems();
+    }
+
+    @GetMapping("/systems/{id}")
+    SystemResponse getSystem(@PathVariable Long id) {
+        return service.getSystem(id);
+    }
+
+    @PostMapping("/systems")
+    ResponseEntity<SystemResponse> createSystem(@RequestBody SystemRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.createSystem(request));
+    }
+
+    @PutMapping("/systems/{id}")
+    SystemResponse updateSystem(@PathVariable Long id, @RequestBody SystemRequest request) {
+        return service.updateSystem(id, request);
+    }
+
+    @DeleteMapping("/systems/{id}")
+    ResponseEntity<Void> deleteSystem(@PathVariable Long id) {
+        service.deleteSystem(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/systems/{systemId}/components")
+    ResponseEntity<ComponentResponse> createComponent(@PathVariable Long systemId,
+                                                       @RequestBody ComponentRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.createComponent(systemId, request));
+    }
+
+    @GetMapping("/components/{id}")
+    ComponentResponse getComponent(@PathVariable Long id) {
+        return service.getComponent(id);
+    }
+
+    @PutMapping("/components/{id}")
+    ComponentResponse updateComponent(@PathVariable Long id, @RequestBody ComponentRequest request) {
+        return service.updateComponent(id, request);
+    }
+
+    @DeleteMapping("/components/{id}")
+    ResponseEntity<Void> deleteComponent(@PathVariable Long id) {
+        service.deleteComponent(id);
+        return ResponseEntity.noContent().build();
+    }
+}
+
+@Transactional
+@org.springframework.stereotype.Service
+class SystemDataService {
+    private final ManagedSystemRepository systems;
+    private final ComponentRepository components;
+    private final JdbcTemplate jdbcTemplate;
+
+    SystemDataService(ManagedSystemRepository systems, ComponentRepository components, JdbcTemplate jdbcTemplate) {
+        this.systems = systems;
+        this.components = components;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    @Transactional(readOnly = true)
+    List<SystemResponse> listSystems() {
+        return systems.findAll().stream().sorted((a, b) -> a.getName().compareToIgnoreCase(b.getName()))
+                .map(this::toResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    SystemResponse getSystem(Long id) {
+        return toResponse(findSystem(id));
+    }
+
+    SystemResponse createSystem(SystemRequest request) {
+        String name = requiredText(request.name(), "システム名", 200);
+        int alertMonths = request.alertLeadMonths() == null ? 12 : request.alertLeadMonths();
+        if (alertMonths < 0) throw new InvalidInputException("警告開始期間は0以上で入力してください。");
+        if (systems.existsByName(name)) throw new DuplicateNameException("同じシステム名が既に登録されています。");
+        return toResponse(systems.save(new ManagedSystemEntity(name, alertMonths)));
+    }
+
+    SystemResponse updateSystem(Long id, SystemRequest request) {
+        ManagedSystemEntity entity = findSystem(id);
+        String name = requiredText(request.name(), "システム名", 200);
+        int alertMonths = request.alertLeadMonths() == null ? entity.getAlertLeadMonths() : request.alertLeadMonths();
+        if (alertMonths < 0) throw new InvalidInputException("警告開始期間は0以上で入力してください。");
+        if (systems.existsByNameAndIdNot(name, id)) throw new DuplicateNameException("同じシステム名が既に登録されています。");
+        entity.update(name, alertMonths);
+        return toResponse(systems.save(entity));
+    }
+
+    ComponentResponse createComponent(Long systemId, ComponentRequest request) {
+        ManagedSystemEntity system = findSystem(systemId);
+        ComponentValues values = validateComponent(request);
+        if (components.existsBySystem_IdAndName(systemId, values.name()))
+            throw new DuplicateNameException("このシステムには同じ構成要素名が既に登録されています。");
+        ComponentEntity entity = new ComponentEntity(system, values.name(), values.productSlug(), values.releaseCycle(),
+                values.installedVersion(), values.manualDeadline(), values.manualSource(), values.manualCheckedAt());
+        return toResponse(components.save(entity));
+    }
+
+    @Transactional(readOnly = true)
+    ComponentResponse getComponent(Long id) {
+        return toResponse(findComponent(id));
+    }
+
+    ComponentResponse updateComponent(Long id, ComponentRequest request) {
+        ComponentEntity entity = findComponent(id);
+        ComponentValues values = validateComponent(request);
+        Long systemId = entity.getSystem().getId();
+        if (components.existsBySystem_IdAndNameAndIdNot(systemId, values.name(), id))
+            throw new DuplicateNameException("このシステムには同じ構成要素名が既に登録されています。");
+        entity.update(values.name(), values.productSlug(), values.releaseCycle(), values.installedVersion(),
+                values.manualDeadline(), values.manualSource(), values.manualCheckedAt());
+        return toResponse(components.save(entity));
+    }
+
+    void deleteSystem(Long id) {
+        ManagedSystemEntity entity = findSystem(id);
+        if (exists("SELECT EXISTS (SELECT 1 FROM components WHERE system_id = ?)", id))
+            throw new DeleteBlockedException("このシステムに構成要素が登録されているため削除できません。先に構成要素を削除してください。");
+        if (exists("SELECT EXISTS (SELECT 1 FROM system_dependencies WHERE system_id = ? OR depends_on_system_id = ?)", id, id))
+            throw new DeleteBlockedException("このシステムを含むシステム間依存関係が残っているため削除できません。先に依存関係を削除してください。");
+        systems.delete(entity);
+    }
+
+    void deleteComponent(Long id) {
+        ComponentEntity entity = findComponent(id);
+        if (exists("SELECT EXISTS (SELECT 1 FROM component_dependencies WHERE component_id = ? OR depends_on_component_id = ?)", id, id))
+            throw new DeleteBlockedException("この構成要素を含む構成要素間依存関係が残っているため削除できません。先に依存関係を削除してください。");
+        if (exists("SELECT EXISTS (SELECT 1 FROM response_plans WHERE component_id = ?)", id))
+            throw new DeleteBlockedException("この構成要素の対応計画が残っているため削除できません。先に対応計画を削除してください。");
+        components.delete(entity);
+    }
+
+    private boolean exists(String sql, Object... args) {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject(sql, Boolean.class, args));
+    }
+
+    private ManagedSystemEntity findSystem(Long id) {
+        return systems.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "システムが見つかりません。"));
+    }
+
+    private ComponentEntity findComponent(Long id) {
+        return components.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "構成要素が見つかりません。"));
+    }
+
+    private SystemResponse toResponse(ManagedSystemEntity entity) {
+        List<ComponentResponse> childComponents = components.findAllBySystem_IdOrderByNameAsc(entity.getId())
+                .stream().map(this::toResponse).toList();
+        return new SystemResponse(entity.getId(), entity.getName(), entity.getAlertLeadMonths(), childComponents);
+    }
+
+    private ComponentResponse toResponse(ComponentEntity entity) {
+        return new ComponentResponse(entity.getId(), entity.getSystem().getId(), entity.getSystem().getName(),
+                entity.getName(), entity.getProductSlug(), entity.getReleaseCycle(), entity.getInstalledVersion(),
+                entity.getManualDeadline(), entity.getManualSource(), entity.getManualCheckedAt());
+    }
+
+    private ComponentValues validateComponent(ComponentRequest request) {
+        String name = requiredText(request.name(), "構成要素名", 200);
+        String slug = optionalText(request.productSlug(), 200, "API製品");
+        String cycle = optionalText(request.releaseCycle(), 100, "リリースサイクル");
+        if ((slug == null) != (cycle == null))
+            throw new InvalidInputException("API製品とリリースサイクルは両方入力するか、両方空欄にしてください。");
+        return new ComponentValues(name, slug, cycle,
+                optionalText(request.installedVersion(), 100, "導入済みバージョン"), request.manualDeadline(),
+                optionalText(request.manualSource(), 500, "情報源"), request.manualCheckedAt());
+    }
+
+    private String requiredText(String value, String label, int maxLength) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.isEmpty()) throw new InvalidInputException(label + "を入力してください。");
+        if (normalized.length() > maxLength) throw new InvalidInputException(label + "は" + maxLength + "文字以内で入力してください。");
+        return normalized;
+    }
+
+    private String optionalText(String value, int maxLength, String label) {
+        if (value == null || value.isBlank()) return null;
+        String normalized = value.trim();
+        if (normalized.length() > maxLength) throw new InvalidInputException(label + "は" + maxLength + "文字以内で入力してください。");
+        return normalized;
+    }
+
+    private record ComponentValues(String name, String productSlug, String releaseCycle, String installedVersion,
+                                   LocalDate manualDeadline, String manualSource, LocalDate manualCheckedAt) {}
+}
+
+record SystemRequest(String name, Integer alertLeadMonths) {}
+record ComponentRequest(String name, String productSlug, String releaseCycle, String installedVersion,
+                        LocalDate manualDeadline, String manualSource, LocalDate manualCheckedAt) {}
+record SystemResponse(Long id, String name, Integer alertLeadMonths, List<ComponentResponse> components) {}
+record ComponentResponse(Long id, Long systemId, String systemName, String name, String productSlug,
+                         String releaseCycle, String installedVersion, LocalDate manualDeadline,
+                         String manualSource, LocalDate manualCheckedAt) {}
+
+class InvalidInputException extends RuntimeException {
+    InvalidInputException(String message) { super(message); }
+}
+
+class DuplicateNameException extends RuntimeException {
+    DuplicateNameException(String message) { super(message); }
+}
+
+class DeleteBlockedException extends RuntimeException {
+    DeleteBlockedException(String message) { super(message); }
+}
+
+@RestControllerAdvice
+class ApiExceptionHandler {
+    @ExceptionHandler(InvalidInputException.class)
+    ResponseEntity<Map<String, String>> invalidInput(InvalidInputException exception) {
+        return ResponseEntity.badRequest().body(Map.of("message", exception.getMessage()));
+    }
+
+    @ExceptionHandler(DuplicateNameException.class)
+    ResponseEntity<Map<String, String>> duplicateName(DuplicateNameException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", exception.getMessage()));
+    }
+
+    @ExceptionHandler(DeleteBlockedException.class)
+    ResponseEntity<Map<String, String>> deleteBlocked(DeleteBlockedException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", exception.getMessage()));
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    ResponseEntity<Map<String, String>> constraintConflict(DataIntegrityViolationException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", "同じ名前が既に登録されているか、関連データの制約に違反しています。"));
+    }
+}
