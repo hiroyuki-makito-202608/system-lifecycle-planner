@@ -1,0 +1,2 @@
+ALTER TABLE components
+    ADD COLUMN memo VARCHAR(2000) NOT NULL DEFAULT '';

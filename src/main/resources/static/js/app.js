@@ -15,11 +15,11 @@ function toUiComponent(component) {
   return { id: String(component.id), systemId: String(component.systemId), systemName: component.systemName,
     name: component.name, version: component.installedVersion, product: component.productSlug, cycle: component.releaseCycle,
     deadline: deadlineValue, source: component.manualSource, checkedAt: component.manualCheckedAt,
-    status: "未計画", plans: [], memo: "" };
+    status: "未計画", plans: [], memo: component.memo || "", dependencies: component.dependencies || [] };
 }
 function toUiSystem(system) {
   return { id: String(system.id), name: system.name, alertMonths: system.alertLeadMonths,
-    dependency: null, components: system.components.map(toUiComponent) };
+    dependencies: system.dependencies || [], components: system.components.map(toUiComponent) };
 }
 async function loadSystems() {
   try {
@@ -84,7 +84,9 @@ function systemDetail(system) {
     <section class="panel"><div class="section-heading"><div><h2>${escapeHTML(system.name)}</h2><p class="muted">未計画警告：期限の${system.alertMonths}か月前から</p></div><div class="action-group"><a class="button-link" href="#system-form/${system.id}">編集</a><a class="button-link" href="#component-form/new/${system.id}">構成要素を追加</a><button class="button-link danger-button" type="button" data-delete-system="${system.id}" data-name="${escapeHTML(system.name)}">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>${dataError ? `<p class="error-message" role="alert">${escapeHTML(dataError)}</p>` : ""}
     ${rows.length ? table(["構成要素", "導入済み", `対象バージョン系列 ${helpTip("cycle-table-help", "対象バージョン系列", cycleHelp)}`, "対応期限", "予定数", "状況", ""], rows) : '<p class="empty-state">構成要素はまだありません。<a href="#component-form/new/' + system.id + '">構成要素を追加する</a></p>'}</section>
     <section class="panel"><div class="section-heading"><h2>作業予定カレンダー</h2><span class="static-label">完成イメージ・操作不可</span></div><p class="muted">曜日と横棒の位置はレイアウト例です。日／週表示と実際の日付配置は後続工程で実装します。</p>${calendar}</section>
-    <section class="panel"><h2>システム間依存（このシステムが依存する先）</h2><p class="muted">依存関係の登録は後続工程で実装します。</p></section>` };
+    <section class="panel"><h2>システム間依存（このシステムが依存する先）</h2>
+      ${system.dependencies.length ? `<ul>${system.dependencies.map(dep => `<li><a href="#system/${dep.id}">${escapeHTML(dep.name)}</a> <button type="button" data-remove-system-dependency="${system.id}" data-depends-on="${dep.id}">解除</button></li>`).join("")}</ul>` : '<p class="muted">依存先は登録されていません。</p>'}
+      <form class="dependency-form" data-kind="system" data-id="${system.id}"><label for="system-depends-on">依存先システム</label><select id="system-depends-on" name="dependsOnId" required><option value="">選択してください</option>${systems.filter(candidate => candidate.id !== system.id).map(candidate => `<option value="${candidate.id}">${escapeHTML(candidate.name)}</option>`).join("")}</select><button class="button-link" type="submit">依存先を追加</button><p class="form-message muted" aria-live="polite"></p></form></section>` };
 }
 function componentDetail(item) {
   const plans = item.plans.length ? table(["作業名", "予定期間", "状態", "停止予定", "実績"], item.plans.map(p => [p.name, p.dates, p.state, p.stop, p.state === "完了" ? "完了入力済み" : "未完了"])) : '<p class="empty-state">作業予定はありません。</p>';
@@ -93,7 +95,10 @@ function componentDetail(item) {
   return { title: item.name, description: `所属：${escapeHTML(item.system.name)}`, crumbs: [{ text: "システム一覧", href: "#systems" }, { text: escapeHTML(item.system.name), href: `#system/${item.system.id}` }], content: `${note}<div class="section-heading"><h2>${escapeHTML(item.name)}</h2><div class="action-group"><a class="button-link" href="#component-form/${item.id}">編集</a><button class="button-link danger-button" type="button" data-delete-component="${item.id}" data-system-id="${item.system.id}" data-name="${escapeHTML(item.name)}">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>
     <div class="detail-grid"><section class="panel"><h2>ライフサイクル情報</h2><dl class="facts"><dt>導入済みバージョン</dt><dd>${escapeHTML(item.version || "未設定")}</dd><dt>API製品</dt><dd>${escapeHTML(item.product || "未設定")}</dd><dt>対象バージョン系列<small class="field-help">${cycleHelp}</small></dt><dd>${escapeHTML(item.cycle || "未設定")}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${escapeHTML(item.source || "未設定")}</dd><dt>確認日</dt><dd>${escapeHTML(item.checkedAt || "未設定")}</dd></dl></section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">最終版では作業予定と担当者の完了入力から判定します。</p></section></div>
     <section class="panel"><div class="section-heading"><h2>作業予定</h2><span class="muted">追加・完了入力は最終版で実装</span></div>${plans}</section>${checklist}
-    <section class="panel"><div class="section-heading"><h2>構成要素メモ</h2><span class="static-label">メモ登録は後続工程で実装</span></div><p>${escapeHTML(item.memo || "メモは未登録です。")}</p></section><section class="panel"><h2>構成要素間依存</h2><p class="muted">依存関係の表示は後続工程で追加します。</p></section>` };
+    <section class="panel"><h2>構成要素メモ</h2><p>${escapeHTML(item.memo || "メモは未登録です。")}</p><a class="button-link" href="#component-form/${item.id}">メモを編集</a></section>
+    <section class="panel"><h2>構成要素間依存（この構成要素が依存する先）</h2>
+      ${item.dependencies.length ? `<ul>${item.dependencies.map(dep => `<li><a href="#component/${dep.id}">${escapeHTML(dep.name)}</a> <button type="button" data-remove-component-dependency="${item.id}" data-depends-on="${dep.id}">解除</button></li>`).join("")}</ul>` : '<p class="muted">依存先は登録されていません。</p>'}
+      <form class="dependency-form" data-kind="component" data-id="${item.id}"><label for="component-depends-on">同じシステム内の依存先</label><select id="component-depends-on" name="dependsOnId" required><option value="">選択してください</option>${item.system.components.filter(candidate => candidate.id !== item.id).map(candidate => `<option value="${candidate.id}">${escapeHTML(candidate.name)}</option>`).join("")}</select><button class="button-link" type="submit">依存先を追加</button><p class="form-message muted" aria-live="polite"></p></form></section>` };
 }
 function systemForm(system) {
   const editing = Boolean(system);
@@ -112,6 +117,7 @@ function componentForm(system, component = null) {
       <label>所属システム</label><p class="readonly-value">${escapeHTML(system.name)}</p>
       <label for="component-name">構成要素名 <span aria-hidden="true">*</span></label><input id="component-name" name="name" required maxlength="200" value="${value("name")}" autocomplete="off">
       <label for="installed-version">導入済みバージョン</label><input id="installed-version" name="installedVersion" maxlength="100" value="${value("version")}">
+      <label for="component-memo">構成要素メモ（2,000文字以内）</label><textarea id="component-memo" name="memo" maxlength="2000" rows="5">${value("memo")}</textarea><p class="muted"><span id="memo-count">${(component?.memo || "").length}</span> / 2,000文字</p>
       <fieldset><legend>ライフサイクル情報（任意）</legend>
         <label for="product-slug">API製品slug</label><input id="product-slug" name="productSlug" maxlength="200" value="${value("product")}">
         <label for="release-cycle">リリースサイクル</label><input id="release-cycle" name="releaseCycle" maxlength="100" value="${value("cycle")}">
@@ -195,7 +201,7 @@ function attachFormHandlers() {
     button.disabled = true;
     message.textContent = "保存しています…";
     const formData = new FormData(form);
-    const body = Object.fromEntries(["name", "productSlug", "releaseCycle", "installedVersion", "manualDeadline", "manualSource", "manualCheckedAt"].map(key => [key, formData.get(key) || null]));
+    const body = Object.fromEntries(["name", "productSlug", "releaseCycle", "installedVersion", "manualDeadline", "manualSource", "manualCheckedAt", "memo"].map(key => [key, formData.get(key) || null]));
     try {
       const id = form.dataset.id;
       const saved = await apiRequest(id ? `/api/components/${id}` : `/api/systems/${form.dataset.systemId}/components`, { method: id ? "PUT" : "POST", body: JSON.stringify(body) });
@@ -207,6 +213,31 @@ function attachFormHandlers() {
       message.className = "form-message error-message";
     }
   });
+  document.querySelectorAll(".dependency-form").forEach(form => form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const message = form.querySelector(".form-message");
+    const kind = form.dataset.kind;
+    const payload = { dependsOnId: Number(new FormData(form).get("dependsOnId")) };
+    try {
+      await apiRequest(`/api/${kind === "system" ? "systems" : "components"}/${form.dataset.id}/dependencies`, { method: "POST", body: JSON.stringify(payload) });
+      await loadSystems();
+      location.hash = kind === "system" ? `#system/${form.dataset.id}` : `#component/${form.dataset.id}`;
+      render();
+    } catch (error) { message.textContent = error.message; message.className = "form-message error-message"; }
+  }));
+  document.querySelectorAll("[data-remove-system-dependency], [data-remove-component-dependency]").forEach(button => button.addEventListener("click", async () => {
+    const system = button.dataset.removeSystemDependency;
+    const component = button.dataset.removeComponentDependency;
+    const kind = system ? "systems" : "components";
+    const id = system || component;
+    try {
+      await apiRequest(`/api/${kind}/${id}/dependencies/${button.dataset.dependsOn}`, { method: "DELETE" });
+      await loadSystems();
+      render();
+    } catch (error) { const message = document.querySelector(".delete-message"); if (message) { message.textContent = error.message; message.className = "delete-message error-message"; } }
+  }));
+  const memo = document.getElementById("component-memo");
+  if (memo) memo.addEventListener("input", () => { document.getElementById("memo-count").textContent = memo.value.length; });
 }
 const annualFilters = { system: "all", status: "all" };
 function currentFiscalYear() {

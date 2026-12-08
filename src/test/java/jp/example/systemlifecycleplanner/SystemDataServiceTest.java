@@ -92,6 +92,39 @@ class SystemDataServiceTest {
     }
 
     @Test
+    void savesMemoAndDistinctSystemAndComponentDependencies() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        SystemResponse sourceSystem = service.createSystem(new SystemRequest("Source " + suffix, 12));
+        SystemResponse targetSystem = service.createSystem(new SystemRequest("Target " + suffix, 12));
+        ComponentResponse source = service.createComponent(sourceSystem.id(),
+                new ComponentRequest("App " + suffix, null, null, null, null, null, null, "運用メモ"));
+        ComponentResponse target = service.createComponent(sourceSystem.id(),
+                new ComponentRequest("DB " + suffix, null, null, null, null, null, null));
+        ComponentResponse crossSystemTarget = service.createComponent(targetSystem.id(),
+                new ComponentRequest("Shared service " + suffix, null, null, null, null, null, null));
+
+        service.addSystemDependency(sourceSystem.id(), targetSystem.id());
+        service.addComponentDependency(source.id(), target.id());
+
+        assertThrows(DuplicateNameException.class, () -> service.addSystemDependency(sourceSystem.id(), targetSystem.id()));
+        assertThrows(DuplicateNameException.class, () -> service.addComponentDependency(source.id(), target.id()));
+
+        assertEquals(targetSystem.id(), service.getSystem(sourceSystem.id()).dependencies().getFirst().id());
+        assertEquals(target.id(), service.getComponent(source.id()).dependencies().getFirst().id());
+        assertEquals("運用メモ", service.getComponent(source.id()).memo());
+        assertThrows(InvalidInputException.class, () -> service.addSystemDependency(sourceSystem.id(), sourceSystem.id()));
+        assertThrows(InvalidInputException.class, () -> service.addComponentDependency(source.id(), source.id()));
+        assertThrows(InvalidInputException.class, () -> service.addComponentDependency(source.id(), crossSystemTarget.id()));
+        assertThrows(InvalidInputException.class, () -> service.updateComponent(source.id(),
+                new ComponentRequest("App " + suffix, null, null, null, null, null, null, "x".repeat(2001))));
+
+        service.removeComponentDependency(source.id(), target.id());
+        service.removeSystemDependency(sourceSystem.id(), targetSystem.id());
+        assertEquals(0, service.getComponent(source.id()).dependencies().size());
+        assertEquals(0, service.getSystem(sourceSystem.id()).dependencies().size());
+    }
+
+    @Test
     void blocksDeletionWhileReferencesRemainAndAllowsUnreferencedRecords() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         SystemResponse system = service.createSystem(new SystemRequest("Delete system " + suffix, 12));

@@ -1,8 +1,9 @@
 .form-panel{max-width:760px}
 .form-panel form{display:grid;gap:10px}
 .form-panel label,.form-panel legend{font-weight:600}
-.form-panel input{width:100%;min-height:42px;padding:8px 10px;border:1px solid #98a8ba;border-radius:8px;font:inherit}
-.form-panel input:focus{outline:3px solid #b2ddff;border-color:#1570ef}
+.form-panel input,.form-panel select,.form-panel textarea,.dependency-form select{width:100%;min-height:42px;padding:8px 10px;border:1px solid #98a8ba;border-radius:8px;font:inherit}
+.form-panel input:focus,.form-panel select:focus,.form-panel textarea:focus,.dependency-form select:focus{outline:3px solid #b2ddff;border-color:#1570ef}
+.form-panel textarea{resize:vertical}
 .form-panel fieldset{display:grid;gap:10px;margin:8px 0;padding:18px;border:1px solid #d8e2ec;border-radius:8px}
 .form-panel legend{padding:0 6px}
 .inline-field,.action-group{display:flex;align-items:center;gap:10px;flex-wrap:wrap}

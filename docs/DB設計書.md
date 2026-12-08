@@ -82,7 +82,7 @@ erDiagram
 | テーブル | 主な列・制約 | 用途 |
 |---|---|---|
 | `systems` | `id` PK、`name` VARCHAR(200) NOT NULL UNIQUE、`alert_lead_months` NOT NULL DEFAULT 12かつ0以上 | システムと未計画警告期間 |
-| `components` | `id` PK、`system_id` FK、`name` VARCHAR(200)、任意の `product_slug` と `release_cycle`、任意の導入済みバージョン、手入力期限・出典・確認日。`UNIQUE(system_id, name)`、製品とサイクルは両方NULLまたは両方設定 | システムに属する構成要素とライフサイクル対応づけ |
+| `components` | `id` PK、`system_id` FK、`name` VARCHAR(200)、任意の `product_slug` と `release_cycle`、任意の導入済みバージョン、手入力期限・出典・確認日、`memo` VARCHAR(2000) NOT NULL DEFAULT ''。`UNIQUE(system_id, name)`、製品とサイクルは両方NULLまたは両方設定 | システムに属する構成要素とライフサイクル対応づけ、自由記述メモ |
 | `component_dependencies` | `(component_id, depends_on_component_id)` 複合PK、`system_id` を含む複合FKで同一システムを保証、自己依存禁止 | 同一システム内の構成要素依存 |
 | `system_dependencies` | `(system_id, depends_on_system_id)` 複合PK、自己依存禁止 | システム間依存 |
 | `lifecycle_api_cache` | `product_slug` PK、`response_body` JSONB、`fetched_at` TIMESTAMPTZ | 最後に正常取得した製品API応答。失敗時に上書きしない |
@@ -119,3 +119,9 @@ erDiagram
 
 - Flyway V1で全7テーブルを作成し、V2でAPIキャッシュがまだない製品も構成要素に紐づけられるよう制約を調整する。カスケード削除は使わず、参照中データの削除を制限する。
 - PostgreSQL 18に対する実適用と、制約を含むSQL検証の結果は[決定事項.md](./決定事項.md)の2026/12/03作業実績に記録する。
+
+## 8. Issue #2の追加変更
+
+- V3で `components.memo VARCHAR(2000) NOT NULL DEFAULT ''` を追加する。既存データは空文字で移行し、V1・V2は変更しない。
+- `component_dependencies` と `system_dependencies` はV1作成済みのテーブルを使用する。依存方向はAがBに依存するとき、Aを依存元、Bを依存先として登録する。
+- 構成要素間依存は既存の複合外部キーで同一システム内に制限する。両テーブルの複合主キーで重複を防ぎ、自己依存はDB制約とアプリケーション検証の両方で拒否する。

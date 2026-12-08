@@ -61,6 +61,30 @@ class SystemApiController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/systems/{systemId}/dependencies")
+    ResponseEntity<Void> addSystemDependency(@PathVariable Long systemId, @RequestBody DependencyRequest request) {
+        service.addSystemDependency(systemId, request.dependsOnId());
+        return ResponseEntity.status(HttpStatus.CREATED).build();
+    }
+
+    @DeleteMapping("/systems/{systemId}/dependencies/{dependsOnId}")
+    ResponseEntity<Void> removeSystemDependency(@PathVariable Long systemId, @PathVariable Long dependsOnId) {
+        service.removeSystemDependency(systemId, dependsOnId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/components/{componentId}/dependencies")
+    ResponseEntity<Void> addComponentDependency(@PathVariable Long componentId, @RequestBody DependencyRequest request) {
+        service.addComponentDependency(componentId, request.dependsOnId());
+        return ResponseEntity.status(HttpStatus.CREATED).build();
+    }
+
+    @DeleteMapping("/components/{componentId}/dependencies/{dependsOnId}")
+    ResponseEntity<Void> removeComponentDependency(@PathVariable Long componentId, @PathVariable Long dependsOnId) {
+        service.removeComponentDependency(componentId, dependsOnId);
+        return ResponseEntity.noContent().build();
+    }
+
     @PostMapping("/systems/{systemId}/components")
     ResponseEntity<ComponentResponse> createComponent(@PathVariable Long systemId,
                                                        @RequestBody ComponentRequest request) {
@@ -133,6 +157,7 @@ class SystemDataService {
             throw new DuplicateNameException("このシステムには同じ構成要素名が既に登録されています。");
         ComponentEntity entity = new ComponentEntity(system, values.name(), values.productSlug(), values.releaseCycle(),
                 values.installedVersion(), values.manualDeadline(), values.manualSource(), values.manualCheckedAt());
+        entity.updateMemo(values.memo());
         return toResponse(components.save(entity));
     }
 
@@ -149,6 +174,7 @@ class SystemDataService {
             throw new DuplicateNameException("このシステムには同じ構成要素名が既に登録されています。");
         entity.update(values.name(), values.productSlug(), values.releaseCycle(), values.installedVersion(),
                 values.manualDeadline(), values.manualSource(), values.manualCheckedAt());
+        entity.updateMemo(values.memo());
         return toResponse(components.save(entity));
     }
 
@@ -170,6 +196,40 @@ class SystemDataService {
         components.delete(entity);
     }
 
+    void addSystemDependency(Long systemId, Long dependsOnId) {
+        if (dependsOnId == null) throw new InvalidInputException("依存先システムを選択してください。");
+        findSystem(systemId);
+        findSystem(dependsOnId);
+        if (systemId.equals(dependsOnId)) throw new InvalidInputException("システム自身は依存先に指定できません。");
+        if (exists("SELECT EXISTS (SELECT 1 FROM system_dependencies WHERE system_id = ? AND depends_on_system_id = ?)", systemId, dependsOnId))
+            throw new DuplicateNameException("このシステム間依存は既に登録されています。");
+        jdbcTemplate.update("INSERT INTO system_dependencies (system_id, depends_on_system_id) VALUES (?, ?)", systemId, dependsOnId);
+    }
+
+    void removeSystemDependency(Long systemId, Long dependsOnId) {
+        findSystem(systemId);
+        jdbcTemplate.update("DELETE FROM system_dependencies WHERE system_id = ? AND depends_on_system_id = ?", systemId, dependsOnId);
+    }
+
+    void addComponentDependency(Long componentId, Long dependsOnId) {
+        if (dependsOnId == null) throw new InvalidInputException("依存先構成要素を選択してください。");
+        ComponentEntity source = findComponent(componentId);
+        ComponentEntity target = findComponent(dependsOnId);
+        if (componentId.equals(dependsOnId)) throw new InvalidInputException("構成要素自身は依存先に指定できません。");
+        if (!source.getSystem().getId().equals(target.getSystem().getId()))
+            throw new InvalidInputException("構成要素間依存は同一システム内に限ります。");
+        if (exists("SELECT EXISTS (SELECT 1 FROM component_dependencies WHERE component_id = ? AND depends_on_component_id = ?)", componentId, dependsOnId))
+            throw new DuplicateNameException("この構成要素間依存は既に登録されています。");
+        jdbcTemplate.update("INSERT INTO component_dependencies (system_id, component_id, depends_on_component_id) VALUES (?, ?, ?)",
+                source.getSystem().getId(), componentId, dependsOnId);
+    }
+
+    void removeComponentDependency(Long componentId, Long dependsOnId) {
+        ComponentEntity source = findComponent(componentId);
+        jdbcTemplate.update("DELETE FROM component_dependencies WHERE system_id = ? AND component_id = ? AND depends_on_component_id = ?",
+                source.getSystem().getId(), componentId, dependsOnId);
+    }
+
     private boolean exists(String sql, Object... args) {
         return Boolean.TRUE.equals(jdbcTemplate.queryForObject(sql, Boolean.class, args));
     }
@@ -185,13 +245,17 @@ class SystemDataService {
     private SystemResponse toResponse(ManagedSystemEntity entity) {
         List<ComponentResponse> childComponents = components.findAllBySystem_IdOrderByNameAsc(entity.getId())
                 .stream().map(this::toResponse).toList();
-        return new SystemResponse(entity.getId(), entity.getName(), entity.getAlertLeadMonths(), childComponents);
+        List<DependencyResponse> dependencies = jdbcTemplate.query("SELECT s.id, s.name FROM system_dependencies d JOIN systems s ON s.id = d.depends_on_system_id WHERE d.system_id = ? ORDER BY s.name",
+                (rs, row) -> new DependencyResponse(rs.getLong("id"), rs.getString("name")), entity.getId());
+        return new SystemResponse(entity.getId(), entity.getName(), entity.getAlertLeadMonths(), childComponents, dependencies);
     }
 
     private ComponentResponse toResponse(ComponentEntity entity) {
+        List<DependencyResponse> dependencies = jdbcTemplate.query("SELECT c.id, c.name FROM component_dependencies d JOIN components c ON c.id = d.depends_on_component_id WHERE d.component_id = ? ORDER BY c.name",
+                (rs, row) -> new DependencyResponse(rs.getLong("id"), rs.getString("name")), entity.getId());
         return new ComponentResponse(entity.getId(), entity.getSystem().getId(), entity.getSystem().getName(),
                 entity.getName(), entity.getProductSlug(), entity.getReleaseCycle(), entity.getInstalledVersion(),
-                entity.getManualDeadline(), entity.getManualSource(), entity.getManualCheckedAt());
+                entity.getManualDeadline(), entity.getManualSource(), entity.getManualCheckedAt(), entity.getMemo(), dependencies);
     }
 
     private ComponentValues validateComponent(ComponentRequest request) {
@@ -202,7 +266,8 @@ class SystemDataService {
             throw new InvalidInputException("API製品とリリースサイクルは両方入力するか、両方空欄にしてください。");
         return new ComponentValues(name, slug, cycle,
                 optionalText(request.installedVersion(), 100, "導入済みバージョン"), request.manualDeadline(),
-                optionalText(request.manualSource(), 500, "情報源"), request.manualCheckedAt());
+                optionalText(request.manualSource(), 500, "情報源"), request.manualCheckedAt(),
+                optionalText(request.memo(), 2000, "構成要素メモ") == null ? "" : request.memo().trim());
     }
 
     private String requiredText(String value, String label, int maxLength) {
@@ -220,16 +285,25 @@ class SystemDataService {
     }
 
     private record ComponentValues(String name, String productSlug, String releaseCycle, String installedVersion,
-                                   LocalDate manualDeadline, String manualSource, LocalDate manualCheckedAt) {}
+                                   LocalDate manualDeadline, String manualSource, LocalDate manualCheckedAt, String memo) {}
 }
 
 record SystemRequest(String name, Integer alertLeadMonths) {}
 record ComponentRequest(String name, String productSlug, String releaseCycle, String installedVersion,
-                        LocalDate manualDeadline, String manualSource, LocalDate manualCheckedAt) {}
-record SystemResponse(Long id, String name, Integer alertLeadMonths, List<ComponentResponse> components) {}
+                        LocalDate manualDeadline, String manualSource, LocalDate manualCheckedAt, String memo) {
+    ComponentRequest(String name, String productSlug, String releaseCycle, String installedVersion,
+                     LocalDate manualDeadline, String manualSource, LocalDate manualCheckedAt) {
+        this(name, productSlug, releaseCycle, installedVersion, manualDeadline, manualSource, manualCheckedAt, null);
+    }
+}
+record DependencyRequest(Long dependsOnId) {}
+record DependencyResponse(Long id, String name) {}
+record SystemResponse(Long id, String name, Integer alertLeadMonths, List<ComponentResponse> components,
+                      List<DependencyResponse> dependencies) {}
 record ComponentResponse(Long id, Long systemId, String systemName, String name, String productSlug,
                          String releaseCycle, String installedVersion, LocalDate manualDeadline,
-                         String manualSource, LocalDate manualCheckedAt) {}
+                         String manualSource, LocalDate manualCheckedAt, String memo,
+                         List<DependencyResponse> dependencies) {}
 
 class InvalidInputException extends RuntimeException {
     InvalidInputException(String message) { super(message); }

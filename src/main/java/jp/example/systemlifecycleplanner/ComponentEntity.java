@@ -45,6 +45,9 @@ class ComponentEntity {
     @Column(name = "manual_checked_at")
     private LocalDate manualCheckedAt;
 
+    @Column(name = "memo", nullable = false, length = 2000)
+    private String memo = "";
+
     protected ComponentEntity() {}
 
     ComponentEntity(ManagedSystemEntity system, String name, String productSlug, String releaseCycle,
@@ -63,6 +66,7 @@ class ComponentEntity {
     LocalDate getManualDeadline() { return manualDeadline; }
     String getManualSource() { return manualSource; }
     LocalDate getManualCheckedAt() { return manualCheckedAt; }
+    String getMemo() { return memo; }
 
     void update(String name, String productSlug, String releaseCycle, String installedVersion,
                 LocalDate manualDeadline, String manualSource, LocalDate manualCheckedAt) {
@@ -74,4 +78,6 @@ class ComponentEntity {
         this.manualSource = manualSource;
         this.manualCheckedAt = manualCheckedAt;
     }
+
+    void updateMemo(String memo) { this.memo = memo; }
 }
