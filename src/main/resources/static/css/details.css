@@ -37,6 +37,6 @@ th{background:#f7faff;color:#475467;font-weight:700}tbody tr:hover{background:#f
 .view-tabs a[aria-current=page]{border-color:#175cd3;color:#175cd3;font-weight:700}
 .annual-schedule table{min-width:1160px}.annual-schedule th:not(:first-child),.annual-schedule td:not(:first-child){text-align:center;min-width:65px}
 .annual-schedule td:first-child{min-width:200px}.annual-row-note{padding-left:12px;color:#475467;font-size:13px}
-.annual-deadline{color:#b42318;font-weight:700}.annual-plan{color:#067647;font-weight:700;white-space:nowrap}.annual-plan.tentative{color:#175cd3}
+.annual-deadline{color:#b42318;font-weight:700}.annual-plan{color:#067647;font-weight:700;white-space:nowrap}.annual-plan.tentative{color:#175cd3}.annual-plan.completed{color:#475467}
 .annual-legend{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:16px 0 0;font-size:13px;color:#475467}
 @media(max-width:760px){.detail-grid{grid-template-columns:1fr}.facts{grid-template-columns:1fr 1fr}.checklist{grid-template-columns:1fr}}

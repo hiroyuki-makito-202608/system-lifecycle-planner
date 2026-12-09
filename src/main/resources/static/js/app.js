@@ -11,7 +11,7 @@ const note = '<p class="sample-note">登録情報とAPI取得結果はローカ�
 const checkCodes = ["OPERATIONAL_TEST", "RELEASE_PREPARATION", "RELEASE_DECISION", "RELEASE"];
 const workStates = { TENTATIVE: "仮", CONFIRMED: "確定", POSTPONED: "延期", CANCELLED: "中止", COMPLETED: "完了" };
 const downtimeStates = { UNCONFIRMED: "未確認", YES: "あり", NO: "なし" };
-const alertHelp = "未計画は作業予定が登録されていない状態です。期限前の警告は、システムごとに設定した期間から表示します。";
+const alertHelp = "未計画は有効な作業予定がない状態です。期限前の警告は、システムごとに設定した期間から表示します。";
 
 function escapeHTML(value) {
   return String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
@@ -86,14 +86,18 @@ function helpTip(id, label, text) {
 function table(headings, rows) {
   return `<div class="table-wrap"><table><thead><tr>${headings.map(h => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows.map(cells => `<tr>${cells.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
+function unplannedAlert(item) {
+  if (!item.deadline || item.status !== "未計画") return null;
+  if (item.deadline < sampleToday) return "overdue";
+  const [year, month, day] = item.deadline.split("/").map(Number);
+  const first = new Date(year, month - 1 - item.system.alertMonths, 1);
+  const lastDay = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const warningStart = `${first.getFullYear()}/${String(first.getMonth() + 1).padStart(2, "0")}/${String(Math.min(day, lastDay)).padStart(2, "0")}`;
+  return sampleToday >= warningStart ? "warning" : null;
+}
 function dashboard() {
-  const overdue = items.filter(i => i.deadline && i.deadline < sampleToday && i.status === "未計画");
-  const warning = items.filter(i => {
-    if (!i.deadline || i.deadline < sampleToday || i.status !== "未計画") return false;
-    const threshold = new Date(`${sampleToday.replaceAll("/", "-")}T00:00:00`);
-    threshold.setMonth(threshold.getMonth() + i.system.alertMonths);
-    return i.deadline <= `${threshold.getFullYear()}/${String(threshold.getMonth() + 1).padStart(2, "0")}/${String(threshold.getDate()).padStart(2, "0")}`;
-  });
+  const overdue = items.filter(i => unplannedAlert(i) === "overdue");
+  const warning = items.filter(i => unplannedAlert(i) === "warning");
   const active = items.filter(i => i.status === "対応中");
   const attention = [...overdue, ...warning];
   const upcoming = items.filter(i => i.deadline && i.deadline >= sampleToday && i.status !== "完了").sort((a, b) => a.deadline.localeCompare(b.deadline)).slice(0, 3);
@@ -110,8 +114,8 @@ function renderSystemResults(query = "") {
   if (!document.getElementById("system-results")) return;
   const results = systems.filter(system => system.name.includes(query.trim()));
   document.getElementById("search-count").textContent = `${results.length}件のシステム`;
-  document.getElementById("system-results").innerHTML = results.length ? table(["システム名", "構成要素数", "未計画", "警告開始期間", ""], results.map(system => [
-    `<a href="#system/${system.id}">${escapeHTML(system.name)}</a>`, `${system.components.length}件`, `${system.components.filter(i => i.deadline && i.status === "未計画").length}件`, `${system.alertMonths}か月前`, `<a href="#system/${system.id}">詳細を見る</a>`
+  document.getElementById("system-results").innerHTML = results.length ? table(["システム名", "構成要素数", "未計画アラート", "警告開始期間", ""], results.map(system => [
+    `<a href="#system/${system.id}">${escapeHTML(system.name)}</a>`, `${system.components.length}件`, `${system.components.filter(i => unplannedAlert({ ...i, system })).length}件`, `${system.alertMonths}か月前`, `<a href="#system/${system.id}">詳細を見る</a>`
   ])) : '<div class="empty-state"><p>該当するシステムはありません。</p><a href="#system-form/new">システムを登録する</a></div>';
 }
 function systemDetail(system) {
@@ -400,16 +404,20 @@ function annualCalendarRows(item, year) {
   const makeCells = (plan) => Array.from({ length: 12 }, (_, index) => {
     const part = fiscalMonth(year, index);
     const month = `${part.year}/${String(part.month).padStart(2, "0")}`;
-    if (!plan) return item.deadline.startsWith(month) ? '<span class="annual-deadline" title="対応期限">◆</span>' : "";
+    if (!plan) return item.deadline?.startsWith(month) ? '<span class="annual-deadline" title="対応期限">◆</span>' : "";
     const first = `${month}/01`;
     const last = `${month}/${String(new Date(part.year, part.month, 0).getDate()).padStart(2, "0")}`;
-    if (plan.start <= last && plan.end >= first) return `<span class="annual-plan ${plan.state === "仮" ? "tentative" : "confirmed"}" title="${plan.name}：${plan.dates}・停止予定${plan.stop}">${plan.state === "仮" ? "┄" : "━"}${plan.stop === "あり" ? " ■" : ""}</span>`;
+    if (plan.start <= last && plan.end >= first) {
+      const style = plan.state === "仮" ? "tentative" : plan.state === "完了" ? "completed" : "confirmed";
+      const mark = plan.state === "仮" ? "┄" : plan.state === "完了" ? "✓" : "━";
+      return `<span class="annual-plan ${style}" title="${escapeHTML(plan.name)}：${escapeHTML(plan.dates)}・${escapeHTML(plan.state)}・停止予定${escapeHTML(plan.stop)}">${mark}${plan.stop === "あり" ? " ■" : ""}</span>`;
+    }
     return "";
   });
   const label = `${item.system.name}／${item.name}`;
   const rows = [[itemLink(item, escapeHTML(label)), ...makeCells(null)]];
   for (const plan of item.plans) {
-    if (!["延期", "中止"].includes(plan.state) && plan.start <= `${year + 1}/03/31` && plan.end >= `${year}/04/01`) rows.push([`<span class="annual-row-note">${plan.name}</span>`, ...makeCells(plan)]);
+    if (!["延期", "中止"].includes(plan.state) && plan.start <= `${year + 1}/03/31` && plan.end >= `${year}/04/01`) rows.push([`<span class="annual-row-note">${escapeHTML(plan.name)}</span>`, ...makeCells(plan)]);
   }
   return rows;
 }
@@ -428,8 +436,8 @@ function annualPage(yearValue, modeValue) {
   const months = Array.from({ length: 12 }, (_, index) => `${fiscalMonth(year, index).month}月`);
   const schedule = selected.length ? table(["システム／構成要素", ...months], selected.flatMap(item => annualCalendarRows(item, year))) : '<p class="empty-state">選択した年度・条件に該当する構成要素はありません。年度や絞り込みを変更してください。</p>';
   const list = selected.length ? table(["システム", "構成要素", "対応期限", "作業予定", "状況", ""], selected.map(item => [
-    `<a href="#system/${item.system.id}">${escapeHTML(item.system.name)}</a>`, escapeHTML(item.name), item.deadline,
-    item.plans.length ? item.plans.map(plan => `${plan.name}（${plan.dates}・${plan.state}）`).join("<br>") : "未設定",
+    `<a href="#system/${item.system.id}">${escapeHTML(item.system.name)}</a>`, escapeHTML(item.name), deadline(item),
+    item.plans.length ? item.plans.map(plan => `${escapeHTML(plan.name)}（${escapeHTML(plan.dates)}・${escapeHTML(plan.state)}）`).join("<br>") : "未設定",
     status(item.status), itemLink(item)
   ])) : '<p class="empty-state">選択した年度・条件に該当する構成要素はありません。年度や絞り込みを変更してください。</p>';
   return { title: "年度別対応一覧", description: `対象期間：${start} ～ ${end}`, crumbs: [], content: `${note}
@@ -438,7 +446,7 @@ function annualPage(yearValue, modeValue) {
     <label>システム <select id="annual-system"><option value="all">すべてのシステム</option>${systemOptions}</select></label>
     <label>状況 <select id="annual-status"><option value="all">すべての状況</option>${statusOptions}</select></label></div>
     <p class="muted">対応期限または有効な作業予定がこの年度にある構成要素：${selected.length}件。過年度の期限超過は、対象年度に作業予定がなければダッシュボードで確認します。</p>
-    ${mode === "schedule" ? `<p class="static-label">月間スケジュールは実際の対応期限と作業予定を月単位で表示します。日単位の位置や期間内の日付までは示しません。</p>${schedule}<p class="annual-legend">凡例：<span class="annual-deadline">◆</span> 対応期限　<span class="annual-plan confirmed">━</span> 確定作業　<span class="annual-plan tentative">┄</span> 仮予定　■ 停止予定あり</p>` : list}
+    ${mode === "schedule" ? `<p class="static-label">月間スケジュールは実際の対応期限と作業予定を月単位で表示します。日単位の位置や期間内の日付までは示しません。</p>${schedule}<p class="annual-legend">凡例：<span class="annual-deadline">◆</span> 対応期限　<span class="annual-plan confirmed">━</span> 確定作業　<span class="annual-plan tentative">┄</span> 仮予定　<span class="annual-plan completed">✓</span> 完了作業　■ 停止予定あり</p>` : list}
     </section>` };
 }
 function resolveView() {
