@@ -8,11 +8,13 @@
   <link rel="stylesheet" href="/css/details.css">
   <link rel="stylesheet" href="/css/forms.css">
   <script src="/js/app.js" defer></script>
+  <script src="/js/logout.js" defer></script>
 </head>
 <body>
   <header class="site-header">
     <div class="brand"><span class="brand-mark">SL</span><span>システム運用ライフサイクル<br><strong>対応計画支援</strong></span></div>
     <span class="preview-badge">ローカルDB連携デモ</span>
+    <form action="/logout" method="post" class="logout-form"><input id="logout-csrf-token" type="hidden" name="_csrf"><button id="logout-button" type="submit" disabled>ログアウト</button></form>
   </header>
   <div class="app-layout">
     <nav class="sidebar" aria-label="主な画面">

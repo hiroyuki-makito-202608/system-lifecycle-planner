@@ -69,6 +69,15 @@ function status(value) {
   const styles = { "未計画": "unplanned", "計画中": "planning", "対応中": "active", "完了": "done" };
   return `<span class="status status-${styles[value]}">${value}</span>`;
 }
+function statusGuidance(value) {
+  const guidance = {
+    "未計画": "有効な作業予定がありません（予定なし・延期・中止のみ）。対応方針を決め、作業予定を追加してください。",
+    "計画中": "仮の作業予定がありますが、確定予定はありません。内容を確認し、実施できる予定を確定してください。",
+    "対応中": "確定した作業予定があります。作業を進め、完了したら状態を「完了」にして実績日を入力してください。",
+    "完了": "有効な作業予定がすべて完了しています。状況を確認し、追加対応が必要なら新しい作業予定を登録してください。"
+  };
+  return guidance[value] || "";
+}
 function deadline(item) { return item.deadline || '<span class="muted">期限未設定</span>'; }
 function itemLink(item, label = "詳細を見る") { return `<a href="#component/${item.id}">${label}</a>`; }
 function helpTip(id, label, text) {
@@ -128,10 +137,10 @@ function lifecycleNotice(item) {
 }
 function componentDetail(item) {
   const plans = item.plans.length ? table(["作業名", "予定期間", "状態", "停止予定", "実績", "操作"], item.plans.map(p => [escapeHTML(p.name), p.dates, p.state, p.stop, p.completedAt || "未完了", `<a href="#work-form/${item.id}/${p.id}">編集</a> <button type="button" data-delete-work="${p.id}">削除</button>`])) : '<p class="empty-state">作業予定はありません。</p>';
-  const checklist = item.plan ? `<section class="panel"><h2>対応計画チェックリスト</h2><form id="checklist-form" data-component-id="${item.id}">${item.checklist.map((check, index) => `<label class="check-row"><input type="checkbox" name="${check.code}" ${check.completed ? "checked" : ""}> ${checklistNames[index]}</label>`).join("")}<p class="form-message" aria-live="polite"></p><button class="button-link" type="submit">チェックリストを保存</button></form></section>` : "";
+  const checklist = item.plan ? `<section class="panel"><h2>対応計画チェックリスト</h2><p class="muted">下記の項目にあたる作業予定が確定したらチェックすること</p><form id="checklist-form" data-component-id="${item.id}">${item.checklist.map((check, index) => `<label class="check-row"><input type="checkbox" name="${check.code}" ${check.completed ? "checked" : ""}> ${checklistNames[index]}</label>`).join("")}<p class="form-message" aria-live="polite"></p><button class="button-link" type="submit">チェックリストを保存</button></form></section>` : "";
   const cycleHelp = "ライフサイクル情報を確認する製品系列です。例：導入済み18.7の参照先は18系列です。";
   return { title: item.name, description: `所属：${escapeHTML(item.system.name)}`, crumbs: [{ text: "システム一覧", href: "#systems" }, { text: escapeHTML(item.system.name), href: `#system/${item.system.id}` }], content: `${note}<div class="section-heading"><h2>${escapeHTML(item.name)}</h2><div class="action-group"><a class="button-link" href="#component-form/${item.id}">編集</a><button class="button-link danger-button" type="button" data-delete-component="${item.id}" data-system-id="${item.system.id}" data-name="${escapeHTML(item.name)}">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>
-    <div class="detail-grid"><section class="panel"><div class="section-heading"><h2>バージョン情報</h2>${item.product ? `<button class="button-link" type="button" data-refresh-lifecycle="${escapeHTML(item.product)}">最新のバージョン情報を取得</button>` : ""}</div>${lifecycleNotice(item)}<p class="lifecycle-message" role="alert" aria-live="polite"></p><dl class="facts"><dt>参照対象</dt><dd>${escapeHTML(item.lifecycle?.label || item.product || "未設定")}${item.product ? `（${escapeHTML(item.product)}）` : ""}</dd><dt>情報取得元</dt><dd>${item.lifecycle ? `<a href="${escapeHTML(item.lifecycle.sourceUrl)}" target="_blank" rel="noopener noreferrer">endoflife.date</a>` : "未取得"}</dd><dt>情報取得日時</dt><dd>${escapeHTML(item.lifecycle?.fetchedAt || "未取得")}</dd><dt>導入済みバージョン</dt><dd>${escapeHTML(item.version || "未設定")}</dd><dt>対象バージョン系列 ${helpTip(`component-cycle-help-${item.id}`, "対象バージョン系列", cycleHelp)}</dt><dd>${escapeHTML(item.cycle || "未設定")}</dd><dt>EOL日</dt><dd>${escapeHTML(item.lifecycle ? item.lifecycle.eol || "未設定" : "未取得")}</dd><dt>サポート終了日</dt><dd>${escapeHTML(item.lifecycle ? item.lifecycle.supportEnd || "未設定" : "未取得")}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${escapeHTML(item.deadlineBasis || "未設定")}${item.deadlineBasis === "手入力" ? `：${escapeHTML(item.source || "情報源未設定")}` : ""}</dd><dt>手入力の確認日</dt><dd>${escapeHTML(item.checkedAt || "未設定")}</dd></dl></section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">延期・中止の予定は集計対象外です。期限だけで完了にはなりません。</p></section></div>
+    <div class="detail-grid"><section class="panel"><div class="section-heading"><h2>バージョン情報</h2>${item.product ? `<button class="button-link" type="button" data-refresh-lifecycle="${escapeHTML(item.product)}">最新のバージョン情報を取得</button>` : ""}</div>${lifecycleNotice(item)}<p class="lifecycle-message" role="alert" aria-live="polite"></p><dl class="facts"><dt>参照対象</dt><dd>${escapeHTML(item.lifecycle?.label || item.product || "未設定")}${item.product ? `（${escapeHTML(item.product)}）` : ""}</dd><dt>情報取得元</dt><dd>${item.lifecycle ? `<a href="${escapeHTML(item.lifecycle.sourceUrl)}" target="_blank" rel="noopener noreferrer">endoflife.date</a>` : "未取得"}</dd><dt>情報取得日時</dt><dd>${escapeHTML(item.lifecycle?.fetchedAt || "未取得")}</dd><dt>導入済みバージョン</dt><dd>${escapeHTML(item.version || "未設定")}</dd><dt>対象バージョン系列 ${helpTip(`component-cycle-help-${item.id}`, "対象バージョン系列", cycleHelp)}</dt><dd>${escapeHTML(item.cycle || "未設定")}</dd><dt>EOL日</dt><dd>${escapeHTML(item.lifecycle ? item.lifecycle.eol || "未設定" : "未取得")}</dd><dt>サポート終了日</dt><dd>${escapeHTML(item.lifecycle ? item.lifecycle.supportEnd || "未設定" : "未取得")}</dd><dt>対応期限</dt><dd>${deadline(item)}</dd><dt>期限の根拠</dt><dd>${escapeHTML(item.deadlineBasis || "未設定")}${item.deadlineBasis === "手入力" ? `：${escapeHTML(item.source || "情報源未設定")}` : ""}</dd><dt>手入力の確認日</dt><dd>${escapeHTML(item.checkedAt || "未設定")}</dd></dl></section><section class="panel"><h2>対応状況</h2><p>${status(item.status)}</p><p class="muted">${statusGuidance(item.status)}</p><p class="muted">延期・中止の予定は集計対象外です。期限だけで完了にはなりません。</p></section></div>
     <section class="panel"><div class="section-heading"><h2>作業予定</h2>${item.plan ? `<div class="action-group"><a class="button-link" href="#work-form/${item.id}/new">作業予定を追加</a><button class="button-link danger-button" type="button" data-delete-plan="${item.id}">計画を削除</button></div>` : `<button class="button-link primary-button" type="button" data-create-plan="${item.id}">対応計画を作成</button>`}</div><p class="plan-message" role="alert" aria-live="polite"></p>${plans}</section>${checklist}
     <section class="panel"><h2>構成要素メモ</h2><p>${escapeHTML(item.memo || "メモは未登録です。")}</p><a class="button-link" href="#component-form/${item.id}">メモを編集</a></section>
     <section class="panel"><h2>構成要素間依存（この構成要素が依存する先）</h2>
@@ -381,6 +390,12 @@ function currentFiscalYear() {
 function fiscalMonth(year, index) {
   return { year: index < 9 ? year : year + 1, month: index < 9 ? index + 4 : index - 8 };
 }
+function hasAnnualDeadline(item, start, end) {
+  return item.deadline && item.deadline >= start && item.deadline <= end;
+}
+function hasAnnualWork(item, start, end) {
+  return item.plans.some(plan => !["延期", "中止"].includes(plan.state) && plan.start <= end && plan.end >= start);
+}
 function annualCalendarRows(item, year) {
   const makeCells = (plan) => Array.from({ length: 12 }, (_, index) => {
     const part = fiscalMonth(year, index);
@@ -394,7 +409,7 @@ function annualCalendarRows(item, year) {
   const label = `${item.system.name}／${item.name}`;
   const rows = [[itemLink(item, escapeHTML(label)), ...makeCells(null)]];
   for (const plan of item.plans) {
-    if (plan.start <= `${year + 1}/03/31` && plan.end >= `${year}/04/01`) rows.push([`<span class="annual-row-note">${plan.name}</span>`, ...makeCells(plan)]);
+    if (!["延期", "中止"].includes(plan.state) && plan.start <= `${year + 1}/03/31` && plan.end >= `${year}/04/01`) rows.push([`<span class="annual-row-note">${plan.name}</span>`, ...makeCells(plan)]);
   }
   return rows;
 }
@@ -404,7 +419,7 @@ function annualPage(yearValue, modeValue) {
   const year = Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2100 ? parsed : current;
   const mode = modeValue === "list" ? "list" : "schedule";
   const start = `${year}/04/01`, end = `${year + 1}/03/31`;
-  const inYear = items.filter(item => item.deadline && item.deadline >= start && item.deadline <= end);
+  const inYear = items.filter(item => hasAnnualDeadline(item, start, end) || hasAnnualWork(item, start, end));
   const selected = inYear.filter(item =>
     (annualFilters.system === "all" || item.system.id === annualFilters.system) &&
     (annualFilters.status === "all" || item.status === annualFilters.status));
@@ -422,8 +437,8 @@ function annualPage(yearValue, modeValue) {
     <div class="annual-controls"><div class="view-tabs"><a href="#annual/${year}/schedule" ${mode === "schedule" ? 'aria-current="page"' : ""}>月間スケジュール</a><a href="#annual/${year}/list" ${mode === "list" ? 'aria-current="page"' : ""}>一覧</a></div>
     <label>システム <select id="annual-system"><option value="all">すべてのシステム</option>${systemOptions}</select></label>
     <label>状況 <select id="annual-status"><option value="all">すべての状況</option>${statusOptions}</select></label></div>
-    <p class="muted">対応期限がこの年度内にある構成要素：${selected.length}件。過年度の期限超過はダッシュボードで確認します。</p>
-    ${mode === "schedule" ? `<p class="static-label">月間スケジュールの完成イメージ。日付・予定期間に応じた実データ表示は最終版で実装します。</p>${schedule}<p class="annual-legend">凡例：<span class="annual-deadline">◆</span> 対応期限　<span class="annual-plan confirmed">━</span> 確定作業　<span class="annual-plan tentative">┄</span> 仮予定　■ 停止予定あり</p>` : list}
+    <p class="muted">対応期限または有効な作業予定がこの年度にある構成要素：${selected.length}件。過年度の期限超過は、対象年度に作業予定がなければダッシュボードで確認します。</p>
+    ${mode === "schedule" ? `<p class="static-label">月間スケジュールは実際の対応期限と作業予定を月単位で表示します。日単位の位置や期間内の日付までは示しません。</p>${schedule}<p class="annual-legend">凡例：<span class="annual-deadline">◆</span> 対応期限　<span class="annual-plan confirmed">━</span> 確定作業　<span class="annual-plan tentative">┄</span> 仮予定　■ 停止予定あり</p>` : list}
     </section>` };
 }
 function resolveView() {
