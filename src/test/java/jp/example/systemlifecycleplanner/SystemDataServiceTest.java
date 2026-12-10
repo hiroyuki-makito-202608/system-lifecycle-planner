@@ -23,6 +23,9 @@ class SystemDataServiceTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private PlanDataService plans;
+
     @Test
     void createsReadsAndUpdatesSystemAndComponentInDatabase() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
@@ -69,6 +72,32 @@ class SystemDataServiceTest {
                 new ComponentRequest("Same component " + suffix, null, null, null, null, null, null)));
         assertThrows(InvalidInputException.class, () -> service.createComponent(system.id(),
                 new ComponentRequest("Incomplete mapping " + suffix, "postgresql", null, null, null, null, null)));
+    }
+
+    @Test
+    void includesDependencySystemWorkItemsInSystemResponse() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        SystemResponse source = service.createSystem(new SystemRequest("Calendar source " + suffix, 12));
+        SystemResponse dependency = service.createSystem(new SystemRequest("Calendar dependency " + suffix, 12));
+        ComponentResponse sourceComponent = service.createComponent(source.id(),
+                new ComponentRequest("Source component", null, null, null, null, null, null));
+        ComponentResponse dependencyComponent = service.createComponent(dependency.id(),
+                new ComponentRequest("Dependency component", null, null, null, null, null, null));
+        service.addSystemDependency(source.id(), dependency.id());
+        plans.create(sourceComponent.id());
+        plans.create(dependencyComponent.id());
+        plans.addWork(sourceComponent.id(), new WorkItemRequest("source work", LocalDate.of(2027, 1, 11),
+                LocalDate.of(2027, 1, 15), "TENTATIVE", "UNCONFIRMED", null));
+        plans.addWork(dependencyComponent.id(), new WorkItemRequest("dependency downtime", LocalDate.of(2027, 1, 15),
+                LocalDate.of(2027, 1, 18), "CONFIRMED", "YES", null));
+        plans.addWork(dependencyComponent.id(), new WorkItemRequest("cancelled downtime", LocalDate.of(2027, 1, 19),
+                LocalDate.of(2027, 1, 20), "CANCELLED", "YES", null));
+
+        SystemResponse response = service.getSystem(source.id());
+        assertEquals(2, response.dependencySchedules().size());
+        assertEquals("dependency downtime", response.dependencySchedules().getFirst().workName());
+        assertEquals("YES", response.dependencySchedules().getFirst().downtimeStatus());
+        assertEquals("CANCELLED", response.dependencySchedules().getLast().status());
     }
 
     @Test

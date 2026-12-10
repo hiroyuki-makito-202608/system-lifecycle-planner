@@ -5,6 +5,8 @@ let dataError = "";
 let checklistDirty = false;
 let previousHash = location.hash;
 let restoringHash = false;
+let calendarMode = "week";
+let calendarCursor = new Date().toLocaleDateString("sv-SE");
 const sampleToday = new Date().toLocaleDateString("sv-SE").replaceAll("-", "/");
 const checklistNames = ["動作検証", "リリース準備", "リリース判定", "リリース"];
 const note = '<p class="sample-note">登録情報とAPI取得結果はローカルPostgreSQLに保存されます。ライフサイクル情報の取得元と日時は構成要素詳細で確認できます。</p>';
@@ -30,7 +32,10 @@ function toUiComponent(component) {
 }
 function toUiSystem(system) {
   return { id: String(system.id), name: system.name, alertMonths: system.alertLeadMonths,
-    dependencies: system.dependencies || [], components: system.components.map(toUiComponent) };
+    dependencies: system.dependencies || [], components: system.components.map(toUiComponent),
+    dependencySchedules: (system.dependencySchedules || []).map(work => ({ ...work, id: String(work.workId),
+      name: work.workName, systemId: String(work.systemId), componentId: String(work.componentId),
+      start: work.startDate.replaceAll("-", "/"), end: work.endDate.replaceAll("-", "/") })) };
 }
 async function loadSystems(overrides = new Map()) {
   try {
@@ -119,19 +124,126 @@ function renderSystemResults(query = "") {
   ])) : '<div class="empty-state"><p>該当するシステムはありません。</p><a href="#system-form/new">システムを登録する</a></div>';
 }
 function systemDetail(system) {
-  const rows = system.components.map(i => [itemLink(i, escapeHTML(i.name)), escapeHTML(i.version || "未設定"), escapeHTML(i.cycle || "未設定"), deadline(i), `${i.plans.length}件`, status(i.status), itemLink(i)]);
+  const rows = system.components.map(i => [itemLink(i, escapeHTML(i.name)), escapeHTML(i.version || "未設定"), escapeHTML(i.cycle || "未設定"), deadline(i), i.plans.length + "件", status(i.status), itemLink(i)]);
   const cycleHelp = "導入済み18.7なら、18系列のバージョン情報を参照します。";
-  const planned = system.components.filter(i => i.plans.length);
-  const calendar = planned.length ? `<div class="calendar-preview"><span>構成要素</span><span>月</span><span>火</span><span>水</span><span>木</span><span>金</span>${planned.map(i => `<strong>${i.name}</strong><span class="calendar-bar ${i.plans[0].state === "仮" ? "tentative" : ""}">${i.plans[0].name}</span><span></span><span></span><span></span><span></span>`).join("")}</div>` : '<p class="empty-state">作業予定はありません。</p>';
-  return { title: system.name, description: `未計画警告：期限の${system.alertMonths}か月前から ・ 構成要素 ${system.components.length}件`, crumbs: [{ text: "システム一覧", href: "#systems" }], content: `${note}<p class="guidance-note">${alertHelp}</p>
-    <section class="panel"><div class="section-heading"><div><h2>${escapeHTML(system.name)}</h2><p class="muted">未計画警告：期限の${system.alertMonths}か月前から</p></div><div class="action-group"><a class="button-link" href="#system-form/${system.id}">編集</a><a class="button-link" href="#component-form/new/${system.id}">構成要素を追加</a><button class="button-link danger-button" type="button" data-delete-system="${system.id}" data-name="${escapeHTML(system.name)}">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>${dataError ? `<p class="error-message" role="alert">${escapeHTML(dataError)}</p>` : ""}
-    ${rows.length ? table(["構成要素", "導入済み", `対象バージョン系列 ${helpTip("cycle-table-help", "対象バージョン系列", cycleHelp)}`, "対応期限", "予定数", "状況", ""], rows) : '<p class="empty-state">構成要素はまだありません。<a href="#component-form/new/' + system.id + '">構成要素を追加する</a></p>'}</section>
-    <section class="panel"><div class="section-heading"><h2>作業予定カレンダー</h2><span class="static-label">完成イメージ・操作不可</span></div><p class="muted">曜日と横棒の位置はレイアウト例です。日／週表示と実際の日付配置は後続工程で実装します。</p>${calendar}</section>
-    <section class="panel"><h2>システム間依存（このシステムが依存する先）</h2>
-      ${system.dependencies.length ? `<ul>${system.dependencies.map(dep => `<li><a href="#system/${dep.id}">${escapeHTML(dep.name)}</a> <button type="button" data-remove-system-dependency="${system.id}" data-depends-on="${dep.id}">解除</button></li>`).join("")}</ul>` : '<p class="muted">依存先は登録されていません。</p>'}
-      <form class="dependency-form" data-kind="system" data-id="${system.id}"><label for="system-depends-on">依存先システム</label><select id="system-depends-on" name="dependsOnId" required><option value="">選択してください</option>${systems.filter(candidate => candidate.id !== system.id).map(candidate => `<option value="${candidate.id}">${escapeHTML(candidate.name)}</option>`).join("")}</select><button class="button-link" type="submit">依存先を追加</button><p class="form-message muted" aria-live="polite"></p></form></section>` };
-}
-function lifecycleNotice(item) {
+  const active = work => !["POSTPONED", "CANCELLED"].includes(work.status);
+  const workItems = system.components.flatMap(component => component.plans.filter(active).map(work => ({
+    ...work, componentId: component.id, componentName: component.name, systemId: system.id, systemName: system.name
+  })));
+  const dependencyItems = (system.dependencySchedules || []).filter(active);
+  const notices = [];
+  const distance = (first, second) => Math.round((new Date(second + "T00:00:00") - new Date(first + "T00:00:00")) / 86400000);
+  const addPairNotice = (first, second) => {
+    if (first.id === second.id) return;
+    const overlapStart = first.startDate > second.startDate ? first.startDate : second.startDate;
+    const overlapEnd = first.endDate < second.endDate ? first.endDate : second.endDate;
+    if (overlapStart <= overlapEnd) {
+      notices.push('<li class="schedule-attention schedule-attention-strong"><strong>同日作業があります</strong>：' +
+        escapeHTML(first.systemName) + '／' + escapeHTML(first.componentName) + '「' + escapeHTML(first.name) + '」と' +
+        escapeHTML(second.systemName) + '／' + escapeHTML(second.componentName) + '「' + escapeHTML(second.name) +
+        '」の予定が' + overlapStart.replaceAll("-", "/") + '～' + overlapEnd.replaceAll("-", "/") +
+        'に重なっています。まとめて実施するか、日程を分けるか確認できます。</li>');
+      return;
+    }
+    if (first.componentId === second.componentId) return;
+    const earlier = first.endDate < second.startDate ? first : second;
+    const later = earlier === first ? second : first;
+    const gap = distance(earlier.endDate, later.startDate);
+    if (gap <= 7) notices.push('<li class="schedule-attention schedule-attention-near"><strong>予定日が近接しています（' +
+      gap + '日間隔）</strong>：' + escapeHTML(earlier.systemName) + '／' + escapeHTML(earlier.componentName) +
+      '「' + escapeHTML(earlier.name) + '」の終了後、' + escapeHTML(later.systemName) + '／' +
+      escapeHTML(later.componentName) + '「' + escapeHTML(later.name) +
+      '」が始まります。人員や作業の進め方を確認できます。</li>');
+  };
+  for (let first = 0; first < workItems.length; first++)
+    for (let second = first + 1; second < workItems.length; second++) addPairNotice(workItems[first], workItems[second]);
+  for (const stop of dependencyItems.filter(work => work.downtimeStatus === "YES")) {
+    notices.push('<li class="schedule-attention schedule-attention-info"><strong>依存先に停止予定があります</strong>：' +
+      escapeHTML(stop.systemName) + '／' + escapeHTML(stop.componentName) + '「' + escapeHTML(stop.workName) +
+      '」（' + stop.start + '～' + stop.end + '）。関連する作業予定を確認できます。</li>');
+    for (const work of workItems) if (work.startDate <= stop.endDate && stop.startDate <= work.endDate) {
+      const start = work.startDate > stop.startDate ? work.startDate : stop.startDate;
+      const end = work.endDate < stop.endDate ? work.endDate : stop.endDate;
+      notices.push('<li class="schedule-attention schedule-attention-strong"><strong>依存先の停止期間と重なる予定があります</strong>：' +
+        escapeHTML(work.componentName) + '「' + escapeHTML(work.name) + '」と' + escapeHTML(stop.systemName) +
+        '／' + escapeHTML(stop.componentName) + '「' + escapeHTML(stop.workName) + '」が' +
+        start.replaceAll("-", "/") + '～' + end.replaceAll("-", "/") +
+        'に重なっています。作業のまとめ方や分け方を確認できます。</li>');
+    }
+  }
+  for (const work of workItems) for (const dependency of dependencyItems) addPairNotice(work, dependency);
+  const noticesPanel = notices.length ? '<ul class="schedule-attention-list">' + notices.join("") + '</ul>' :
+    '<p class="muted">確認が必要な日程の重なりや近接はありません。</p>';
+
+  const cursor = new Date(calendarCursor + "T00:00:00");
+  const dayCount = calendarMode === "week" ? 7 : 1;
+  const calendarEnd = new Date(cursor);
+  calendarEnd.setDate(cursor.getDate() + dayCount - 1);
+  const dayLabels = Array.from({ length: dayCount }, (_, index) => {
+    const date = new Date(cursor);
+    date.setDate(cursor.getDate() + index);
+    return date;
+  });
+  const dateLabel = date => date.getFullYear() + "/" + String(date.getMonth() + 1).padStart(2, "0") +
+    "/" + String(date.getDate()).padStart(2, "0");
+  const startIso = dateLabel(cursor).replaceAll("/", "-");
+  const endIso = dateLabel(calendarEnd).replaceAll("/", "-");
+  const calendarRows = system.components.flatMap(component => {
+    const plans = component.plans.filter(work => work.startDate <= endIso && startIso <= work.endDate);
+    const deadlineDate = component.deadline ? component.deadline.replaceAll("/", "-") : null;
+    if (!plans.length && !(deadlineDate >= startIso && deadlineDate <= endIso)) return [];
+    const cells = dayLabels.map(date => {
+      const iso = dateLabel(date).replaceAll("/", "-");
+      const marker = deadlineDate === iso ? '<span class="calendar-deadline" aria-label="対応期限">◆ 対応期限</span>' : "";
+      const bars = plans.filter(work => work.startDate <= iso && iso <= work.endDate).map(work => {
+        const style = { TENTATIVE: "tentative", CONFIRMED: "confirmed", POSTPONED: "postponed", CANCELLED: "cancelled", COMPLETED: "completed" }[work.status] || "confirmed";
+        const stop = { YES: "停止あり", NO: "停止なし", UNCONFIRMED: "停止未確認" }[work.downtimeStatus] || "停止未確認";
+        return '<span class="calendar-work ' + style + '" title="' + escapeHTML(work.name) + "：" +
+          work.startDate + "～" + work.endDate + "・" + workStates[work.status] + "・" + stop + '">' +
+          escapeHTML(work.name) + "（" + workStates[work.status] + "・" + stop + "）</span>";
+      }).join("");
+      return "<td>" + marker + bars + "</td>";
+    }).join("");
+    return ['<tr><th scope="row"><a href="#component/' + component.id + '">' + escapeHTML(component.name) +
+      "</a></th>" + cells + "</tr>"];
+  });
+  const calendar = calendarRows.length ?
+    '<div class="calendar-grid-wrap"><table class="calendar-grid"><thead><tr><th scope="col">構成要素</th>' +
+    dayLabels.map(date => "<th scope=\"col\">" + dateLabel(date) + "（" + "日月火水木金土"[date.getDay()] +
+      "）</th>").join("") + "</tr></thead><tbody>" + calendarRows.join("") + "</tbody></table></div>" :
+    '<p class="empty-state">表示期間内の作業予定・対応期限はありません。</p>';
+
+  return { title: system.name, description: "未計画警告：期限の" + system.alertMonths + "か月前から ・ 構成要素 " + system.components.length + "件",
+    crumbs: [{ text: "システム一覧", href: "#systems" }], content: note + '<p class="guidance-note">' + alertHelp + '</p>' +
+    '<section class="panel"><div class="section-heading"><div><h2>' + escapeHTML(system.name) + '</h2><p class="muted">未計画警告：期限の' +
+    system.alertMonths + 'か月前から</p></div><div class="action-group"><a class="button-link" href="#system-form/' + system.id +
+    '">編集</a><a class="button-link" href="#component-form/new/' + system.id + '">構成要素を追加</a>' +
+    '<button class="button-link danger-button" type="button" data-delete-system="' + system.id + '" data-name="' + escapeHTML(system.name) +
+    '">削除</button></div></div><p class="delete-message" role="alert" aria-live="polite"></p>' +
+    (dataError ? '<p class="error-message" role="alert">' + escapeHTML(dataError) + '</p>' : '') +
+    (rows.length ? table(["構成要素", "導入済み", '対象バージョン系列 ' + helpTip("cycle-table-help", "対象バージョン系列", cycleHelp),
+      "対応期限", "予定数", "状況", ""], rows) :
+      '<p class="empty-state">構成要素はまだありません。<a href="#component-form/new/' + system.id + '">構成要素を追加する</a></p>') +
+    '</section><section class="panel"><div class="section-heading"><div><h2>作業予定カレンダー</h2><p class="muted">表示期間：' +
+    dateLabel(cursor) + '～' + dateLabel(calendarEnd) + '。予定の重なりや近接は、作業の進め方を検討するための情報です。</p></div>' +
+    '<div class="action-group"><button type="button" class="button-link" data-calendar-mode="day" aria-pressed="' +
+    (calendarMode === "day") + '">日表示</button><button type="button" class="button-link" data-calendar-mode="week" aria-pressed="' +
+    (calendarMode === "week") + '">週表示</button></div></div><div class="calendar-controls">' +
+    '<button type="button" class="button-link" data-calendar-shift="-1" aria-label="前の期間">‹</button>' +
+    '<button type="button" class="button-link" data-calendar-today="true">今日</button>' +
+    '<button type="button" class="button-link" data-calendar-shift="1" aria-label="次の期間">›</button></div>' +
+    calendar + '<p class="annual-legend">凡例：◆ 対応期限　仮予定　× 延期・中止　✓ 完了　停止予定</p></section>' +
+    '<section class="panel"><h2>日程の確認ポイント</h2><p class="muted">同日作業や依存先の停止期間との重複は目立つ表示、7日以内の近接は控えめに案内します。予定をまとめるか分けるかは、状況に応じて担当者が判断します。</p>' +
+    noticesPanel + '</section><section class="panel"><h2>システム間依存（このシステムが依存する先）</h2>' +
+    (system.dependencies.length ? '<ul>' + system.dependencies.map(dep => '<li><a href="#system/' + dep.id + '">' + escapeHTML(dep.name) +
+      '</a> <button type="button" data-remove-system-dependency="' + system.id + '" data-depends-on="' + dep.id + '">解除</button></li>').join("") +
+      '</ul>' : '<p class="muted">依存先は登録されていません。</p>') +
+    '<form class="dependency-form" data-kind="system" data-id="' + system.id + '"><label for="system-depends-on">依存先システム</label>' +
+    '<select id="system-depends-on" name="dependsOnId" required><option value="">選択してください</option>' +
+    systems.filter(candidate => candidate.id !== system.id).map(candidate => '<option value="' + candidate.id + '">' +
+      escapeHTML(candidate.name) + '</option>').join("") + '</select><button class="button-link" type="submit">依存先を追加</button>' +
+    '<p class="form-message muted" aria-live="polite"></p></form></section>' };
+}function lifecycleNotice(item) {
   if (!item.product) return '<p class="muted">バージョン情報の参照対象は未選択です。手入力期限を利用できます。</p>';
   if (item.lifecycleError) return `<p class="error-message">最新のバージョン情報の取得に失敗：${escapeHTML(item.lifecycleError.replace(/[。.!]+$/, ""))}。${item.manualDeadline ? "表示中の期限は手入力値です。" : "対応期限は未設定です。"}</p>`;
   const lifecycle = item.lifecycle;
@@ -487,6 +599,16 @@ function render() {
   document.querySelectorAll("[data-view]").forEach(link => { if (link.dataset.view === selected) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   if (route === "systems") { renderSystemResults(); document.getElementById("system-search").addEventListener("input", event => renderSystemResults(event.target.value)); }
   if (["system", "component", "system-form", "component-form", "work-form"].includes(route)) attachFormHandlers();
+  if (route === "system") {
+    document.querySelectorAll("[data-calendar-mode]").forEach(button => button.addEventListener("click", () => { calendarMode = button.dataset.calendarMode; render(); }));
+    document.querySelectorAll("[data-calendar-shift]").forEach(button => button.addEventListener("click", () => {
+      const next = new Date(calendarCursor + "T00:00:00");
+      next.setDate(next.getDate() + Number(button.dataset.calendarShift) * (calendarMode === "week" ? 7 : 1));
+      calendarCursor = next.toLocaleDateString("sv-SE");
+      render();
+    }));
+    document.querySelector("[data-calendar-today]").addEventListener("click", () => { calendarCursor = new Date().toLocaleDateString("sv-SE"); render(); });
+  }
   if (route === "annual") {
     document.getElementById("annual-system").addEventListener("change", event => { annualFilters.system = event.target.value; render(); });
     document.getElementById("annual-status").addEventListener("change", event => { annualFilters.status = event.target.value; render(); });

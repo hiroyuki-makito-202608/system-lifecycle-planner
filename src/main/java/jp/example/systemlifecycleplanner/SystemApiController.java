@@ -249,7 +249,23 @@ class SystemDataService {
                 .stream().map(this::toResponse).toList();
         List<DependencyResponse> dependencies = jdbcTemplate.query("SELECT s.id, s.name FROM system_dependencies d JOIN systems s ON s.id = d.depends_on_system_id WHERE d.system_id = ? ORDER BY s.name",
                 (rs, row) -> new DependencyResponse(rs.getLong("id"), rs.getString("name")), entity.getId());
-        return new SystemResponse(entity.getId(), entity.getName(), entity.getAlertLeadMonths(), childComponents, dependencies);
+        List<SystemDependencyScheduleResponse> dependencySchedules = jdbcTemplate.query("""
+                SELECT s.id AS system_id, s.name AS system_name, c.id AS component_id, c.name AS component_name,
+                       w.id AS work_id, w.name AS work_name, w.start_date, w.end_date, w.status, w.downtime_status
+                FROM system_dependencies d
+                JOIN systems s ON s.id = d.depends_on_system_id
+                JOIN components c ON c.system_id = s.id
+                JOIN response_plans p ON p.component_id = c.id
+                JOIN planned_work_items w ON w.plan_id = p.id
+                WHERE d.system_id = ?
+                ORDER BY s.name, c.name, w.start_date, w.id
+                """, (rs, row) -> new SystemDependencyScheduleResponse(
+                rs.getLong("system_id"), rs.getString("system_name"), rs.getLong("component_id"),
+                rs.getString("component_name"), rs.getLong("work_id"), rs.getString("work_name"),
+                rs.getObject("start_date", LocalDate.class), rs.getObject("end_date", LocalDate.class),
+                rs.getString("status"), rs.getString("downtime_status")), entity.getId());
+        return new SystemResponse(entity.getId(), entity.getName(), entity.getAlertLeadMonths(), childComponents,
+                dependencies, dependencySchedules);
     }
 
     private ComponentResponse toResponse(ComponentEntity entity) {
@@ -302,7 +318,11 @@ record ComponentRequest(String name, String productSlug, String releaseCycle, St
 record DependencyRequest(Long dependsOnId) {}
 record DependencyResponse(Long id, String name) {}
 record SystemResponse(Long id, String name, Integer alertLeadMonths, List<ComponentResponse> components,
-                      List<DependencyResponse> dependencies) {}
+                      List<DependencyResponse> dependencies,
+                      List<SystemDependencyScheduleResponse> dependencySchedules) {}
+record SystemDependencyScheduleResponse(Long systemId, String systemName, Long componentId, String componentName,
+                                        Long workId, String workName, LocalDate startDate, LocalDate endDate,
+                                        String status, String downtimeStatus) {}
 record ComponentResponse(Long id, Long systemId, String systemName, String name, String productSlug,
                          String releaseCycle, String installedVersion, LocalDate manualDeadline,
                          String manualSource, LocalDate manualCheckedAt, String memo,
