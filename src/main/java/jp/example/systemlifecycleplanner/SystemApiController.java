@@ -1,8 +1,14 @@
 package jp.example.systemlifecycleplanner;
 
 import java.time.LocalDate;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -96,6 +102,11 @@ class SystemApiController {
         return service.getComponent(id);
     }
 
+    @GetMapping("/components/{id}/patch-impact")
+    PatchImpactResponse getPatchImpact(@PathVariable Long id) {
+        return service.getPatchImpact(id);
+    }
+
     @PutMapping("/components/{id}")
     ComponentResponse updateComponent(@PathVariable Long id, @RequestBody ComponentRequest request) {
         return service.updateComponent(id, request);
@@ -166,6 +177,105 @@ class SystemDataService {
     @Transactional(readOnly = true)
     ComponentResponse getComponent(Long id) {
         return toResponse(findComponent(id));
+    }
+
+    @Transactional(readOnly = true)
+    PatchImpactResponse getPatchImpact(Long id) {
+        ComponentEntity target = findComponent(id);
+        Map<Long, ComponentSummary> componentSummaries = jdbcTemplate.query("""
+                SELECT c.id, c.name, c.system_id, s.name AS system_name
+                FROM components c JOIN systems s ON s.id = c.system_id
+                """, (rs, row) -> new ComponentSummary(rs.getLong("id"), rs.getString("name"),
+                rs.getLong("system_id"), rs.getString("system_name"))).stream()
+                .collect(java.util.stream.Collectors.toMap(ComponentSummary::id, summary -> summary));
+        Map<Long, List<Long>> dependentsByComponent = new HashMap<>();
+        jdbcTemplate.query("SELECT component_id, depends_on_component_id FROM component_dependencies",
+                rs -> {
+                    dependentsByComponent.computeIfAbsent(rs.getLong("depends_on_component_id"), ignored -> new ArrayList<>())
+                            .add(rs.getLong("component_id"));
+                });
+        Map<Long, List<Long>> dependentsBySystem = new HashMap<>();
+        jdbcTemplate.query("SELECT system_id, depends_on_system_id FROM system_dependencies",
+                rs -> {
+                    dependentsBySystem.computeIfAbsent(rs.getLong("depends_on_system_id"), ignored -> new ArrayList<>())
+                            .add(rs.getLong("system_id"));
+                });
+        Map<Long, String> systemNames = systems.findAll().stream()
+                .collect(java.util.stream.Collectors.toMap(ManagedSystemEntity::getId, ManagedSystemEntity::getName));
+
+        ArrayDeque<ImpactNode> pending = new ArrayDeque<>();
+        Set<String> visited = new HashSet<>();
+        Map<Long, Integer> affectedComponents = new HashMap<>();
+        Map<Long, Integer> affectedSystems = new HashMap<>();
+        Map<Long, String> componentPaths = new HashMap<>();
+        Map<Long, String> systemPaths = new HashMap<>();
+        pending.add(new ImpactNode(false, id, 0, componentSummaries.get(id).name()));
+        while (!pending.isEmpty()) {
+            ImpactNode node = pending.removeFirst();
+            String key = (node.system() ? "S" : "C") + node.id();
+            if (!visited.add(key)) continue;
+            if (node.system()) {
+                affectedSystems.put(node.id(), node.distance());
+                systemPaths.put(node.id(), node.path());
+                jdbcTemplate.query("SELECT id FROM components WHERE system_id = ?", rs -> {
+                    Long componentId = rs.getLong("id");
+                    if (!componentId.equals(id)) {
+                        affectedComponents.merge(componentId, node.distance(), Math::min);
+                        componentPaths.putIfAbsent(componentId, node.path() + " → " + componentSummaries.get(componentId).name());
+                    }
+                    pending.addLast(new ImpactNode(false, componentId, node.distance(),
+                            node.path() + " → " + componentSummaries.get(componentId).name()));
+                }, node.id());
+                for (Long dependentSystem : dependentsBySystem.getOrDefault(node.id(), List.of()))
+                    pending.addLast(new ImpactNode(true, dependentSystem, node.distance() + 1,
+                            node.path() + " → " + systemNames.get(dependentSystem)));
+            } else {
+                ComponentSummary component = componentSummaries.get(node.id());
+                if (component == null) continue;
+                if (!node.id().equals(id)) {
+                    affectedComponents.merge(node.id(), node.distance(), Math::min);
+                    componentPaths.putIfAbsent(node.id(), node.path());
+                }
+                for (Long dependentComponent : dependentsByComponent.getOrDefault(node.id(), List.of()))
+                    pending.addLast(new ImpactNode(false, dependentComponent, node.distance() + 1,
+                            node.path() + " → " + componentSummaries.get(dependentComponent).name()));
+                for (Long dependentSystem : dependentsBySystem.getOrDefault(component.systemId(), List.of()))
+                    pending.addLast(new ImpactNode(true, dependentSystem, node.distance() + 1,
+                            node.path() + " → " + component.systemName() + " → " + systemNames.get(dependentSystem)));
+            }
+        }
+
+        List<ImpactComponentResponse> components = affectedComponents.entrySet().stream()
+                .map(entry -> {
+                    ComponentSummary summary = componentSummaries.get(entry.getKey());
+                    return new ImpactComponentResponse(summary.id(), summary.name(), summary.systemId(),
+                            summary.systemName(), entry.getValue(), componentPaths.get(entry.getKey()));
+                })
+                .sorted(Comparator.comparing(ImpactComponentResponse::distance)
+                        .thenComparing(ImpactComponentResponse::systemName)
+                        .thenComparing(ImpactComponentResponse::componentName))
+                .toList();
+        affectedComponents.forEach((componentId, distance) -> {
+            ComponentSummary summary = componentSummaries.get(componentId);
+            affectedSystems.merge(summary.systemId(), distance, Math::min);
+            systemPaths.putIfAbsent(summary.systemId(), componentPaths.get(componentId));
+        });
+        List<ImpactSystemResponse> impactedSystems = affectedSystems.entrySet().stream()
+                .map(entry -> new ImpactSystemResponse(entry.getKey(), systemNames.get(entry.getKey()),
+                        entry.getValue(), systemPaths.get(entry.getKey())))
+                .sorted(Comparator.comparing(ImpactSystemResponse::distance).thenComparing(ImpactSystemResponse::systemName))
+                .toList();
+        List<Long> affectedIds = affectedComponents.keySet().stream().toList();
+        List<ImpactWorkResponse> workItems = affectedIds.stream().flatMap(componentId -> {
+            ComponentSummary summary = componentSummaries.get(componentId);
+            PlanResponse plan = plans.getForComponent(componentId);
+            return plan == null ? java.util.stream.Stream.<ImpactWorkResponse>empty() : plan.workItems().stream().map(work ->
+                    new ImpactWorkResponse(summary.systemName(), summary.name(), work.id(), work.name(),
+                            work.startDate(), work.endDate(), work.status(), work.downtimeStatus()));
+        }).sorted(Comparator.comparing(ImpactWorkResponse::startDate).thenComparing(ImpactWorkResponse::systemName)
+                .thenComparing(ImpactWorkResponse::componentName)).toList();
+        ComponentSummary targetSummary = componentSummaries.get(target.getId());
+        return new PatchImpactResponse(target.getId(), targetSummary.name(), impactedSystems, components, workItems);
     }
 
     ComponentResponse updateComponent(Long id, ComponentRequest request) {
@@ -317,6 +427,15 @@ record ComponentRequest(String name, String productSlug, String releaseCycle, St
 }
 record DependencyRequest(Long dependsOnId) {}
 record DependencyResponse(Long id, String name) {}
+record PatchImpactResponse(Long targetComponentId, String targetComponentName, List<ImpactSystemResponse> systems,
+                           List<ImpactComponentResponse> components, List<ImpactWorkResponse> workItems) {}
+record ImpactSystemResponse(Long systemId, String systemName, Integer distance, String path) {}
+record ImpactComponentResponse(Long componentId, String componentName, Long systemId, String systemName,
+                               Integer distance, String path) {}
+record ImpactWorkResponse(String systemName, String componentName, Long workId, String workName,
+                          LocalDate startDate, LocalDate endDate, String status, String downtimeStatus) {}
+record ComponentSummary(Long id, String name, Long systemId, String systemName) {}
+record ImpactNode(boolean system, Long id, int distance, String path) {}
 record SystemResponse(Long id, String name, Integer alertLeadMonths, List<ComponentResponse> components,
                       List<DependencyResponse> dependencies,
                       List<SystemDependencyScheduleResponse> dependencySchedules) {}

@@ -263,6 +263,32 @@ function componentDetail(item) {
       ${item.dependencies.length ? `<ul>${item.dependencies.map(dep => `<li><a href="#component/${dep.id}">${escapeHTML(dep.name)}</a> <button type="button" data-remove-component-dependency="${item.id}" data-depends-on="${dep.id}">解除</button></li>`).join("")}</ul>` : '<p class="muted">依存先は登録されていません。</p>'}
       <form class="dependency-form" data-kind="component" data-id="${item.id}"><label for="component-depends-on">同じシステム内の依存先</label><select id="component-depends-on" name="dependsOnId" required><option value="">選択してください</option>${item.system.components.filter(candidate => candidate.id !== item.id).map(candidate => `<option value="${candidate.id}">${escapeHTML(candidate.name)}</option>`).join("")}</select><button class="button-link" type="submit">依存先を追加</button><p class="form-message muted" aria-live="polite"></p></form></section>` };
 }
+function patchImpactPage() {
+  const selectedSystemId = systems[0]?.id || "";
+  const componentOptions = (systems.find(system => system.id === selectedSystemId)?.components || [])
+    .map(component => `<option value="${component.id}">${escapeHTML(component.name)}</option>`).join("");
+  const systemOptions = systems.map(system => `<option value="${system.id}" ${system.id === selectedSystemId ? "selected" : ""}>${escapeHTML(system.name)}</option>`).join("");
+  return { title: "パッチ影響確認", description: "パッチ対象から依存元をたどり、影響先と既存予定を確認します。",
+    crumbs: [], content: `${note}<section class="panel"><h2>パッチ対象</h2><p class="muted">影響確認は判断材料です。更新順序や計画変更は担当者が判断してください。</p>
+      <div class="patch-impact-selectors"><label for="patch-impact-system">システム<select id="patch-impact-system">${systemOptions || '<option value="">システムがありません</option>'}</select></label>
+      <label for="patch-impact-component">構成要素<select id="patch-impact-component"><option value="">選択してください</option>${componentOptions}</select></label></div>
+      <button class="button-link primary-button" type="button" data-run-patch-impact ${systems.length ? "" : "disabled"}>影響を確認</button>
+      <p class="patch-impact-message muted" role="status" aria-live="polite"></p></section><div id="patch-impact-result"></div>` };
+}
+function renderPatchImpact(result) {
+  const systems = result.systems.length ? table(["影響を受けるシステム", "影響経路"], result.systems.map(system => [
+    `<a href="#system/${system.systemId}">${escapeHTML(system.systemName)}</a>`, escapeHTML(system.path || `${system.distance}段階`)
+  ])) : '<p class="empty-state">影響を受けるシステムはありません。</p>';
+  const components = result.components.length ? table(["影響を受ける構成要素", "所属システム", "影響経路"], result.components.map(component => [
+    `<a href="#component/${component.componentId}">${escapeHTML(component.componentName)}</a>`, escapeHTML(component.systemName), escapeHTML(component.path || `${component.distance}段階`)
+  ])) : '<p class="empty-state">影響を受ける構成要素はありません。</p>';
+  const workItems = result.workItems.length ? table(["システム", "構成要素", "作業", "予定期間", "状態", "停止予定"], result.workItems.map(work => [
+    escapeHTML(work.systemName), escapeHTML(work.componentName), escapeHTML(work.workName),
+    `${escapeHTML(work.startDate)}～${escapeHTML(work.endDate)}`, escapeHTML(workStates[work.status] || work.status),
+    escapeHTML(downtimeStates[work.downtimeStatus] || work.downtimeStatus)
+  ])) : '<p class="empty-state">影響先に登録済みの作業予定はありません。</p>';
+  return `<p class="muted">パッチ対象：${escapeHTML(result.targetComponentName)}。更新順序や計画変更は自動決定されません。</p><h3>影響先システム</h3>${systems}<h3>影響先構成要素</h3>${components}<h3>影響先の既存予定</h3>${workItems}`;
+}
 function workForm(item, workId) {
   const work = item.plans.find(plan => String(plan.id) === workId);
   if (workId !== "new" && !work) return null;
@@ -564,6 +590,7 @@ function annualPage(yearValue, modeValue) {
 function resolveView() {
   const [route, id, mode] = location.hash.slice(1).split("/");
   if (route === "systems") return systemList();
+  if (route === "patch-impact") return patchImpactPage();
   if (route === "annual") return annualPage(id, mode);
   if (route === "system") { const system = systems.find(s => s.id === id); if (system) return systemDetail(system); }
   if (route === "component") { const item = items.find(i => i.id === id); if (item) return componentDetail(item); }
@@ -599,6 +626,31 @@ function render() {
   document.querySelectorAll("[data-view]").forEach(link => { if (link.dataset.view === selected) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current"); });
   if (route === "systems") { renderSystemResults(); document.getElementById("system-search").addEventListener("input", event => renderSystemResults(event.target.value)); }
   if (["system", "component", "system-form", "component-form", "work-form"].includes(route)) attachFormHandlers();
+  if (route === "patch-impact") {
+    const systemSelect = document.getElementById("patch-impact-system");
+    const componentSelect = document.getElementById("patch-impact-component");
+    systemSelect.addEventListener("change", () => {
+      const selectedSystem = systems.find(system => system.id === systemSelect.value);
+      componentSelect.innerHTML = (selectedSystem?.components || []).map(component =>
+        `<option value="${component.id}">${escapeHTML(component.name)}</option>`).join("");
+    });
+    document.querySelector("[data-run-patch-impact]").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    const message = document.querySelector(".patch-impact-message");
+    if (!componentSelect.value) { message.textContent = "パッチ対象の構成要素を選択してください。"; return; }
+    button.disabled = true;
+    message.textContent = "依存関係と既存予定を確認しています…";
+    try {
+      const result = await apiRequest(`/api/components/${componentSelect.value}/patch-impact`);
+      document.getElementById("patch-impact-result").innerHTML = renderPatchImpact(result);
+      message.textContent = "影響確認が完了しました。";
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+    });
+  }
   if (route === "system") {
     document.querySelectorAll("[data-calendar-mode]").forEach(button => button.addEventListener("click", () => { calendarMode = button.dataset.calendarMode; render(); }));
     document.querySelectorAll("[data-calendar-shift]").forEach(button => button.addEventListener("click", () => {

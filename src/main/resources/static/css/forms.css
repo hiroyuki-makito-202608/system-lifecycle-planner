@@ -6,6 +6,7 @@
 .form-panel textarea{resize:vertical}
 .form-panel fieldset{display:grid;gap:10px;margin:8px 0;padding:18px;border:1px solid #d8e2ec;border-radius:8px}
 .form-panel legend{padding:0 6px}
+.patch-impact-selectors{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:16px 0}.patch-impact-selectors label{display:grid;gap:8px;font-weight:600}.patch-impact-selectors select{width:100%;min-height:42px;padding:8px 10px;border:1px solid #98a8ba;border-radius:8px;font:inherit}
 .inline-field,.action-group{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .inline-field input{width:110px}
 #product-search{width:min(100%,360px)}

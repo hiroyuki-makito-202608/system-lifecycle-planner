@@ -4,8 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -98,6 +101,53 @@ class SystemDataServiceTest {
         assertEquals("dependency downtime", response.dependencySchedules().getFirst().workName());
         assertEquals("YES", response.dependencySchedules().getFirst().downtimeStatus());
         assertEquals("CANCELLED", response.dependencySchedules().getLast().status());
+    }
+
+    @Test
+    void findsDirectAndIndirectPatchImpactsAndStopsAtCircularDependencies() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        SystemResponse source = service.createSystem(new SystemRequest("Patch source " + suffix, 12));
+        SystemResponse middle = service.createSystem(new SystemRequest("Patch middle " + suffix, 12));
+        SystemResponse outer = service.createSystem(new SystemRequest("Patch outer " + suffix, 12));
+        ComponentResponse target = service.createComponent(source.id(),
+                new ComponentRequest("Patched database", null, null, null, null, null, null));
+        ComponentResponse direct = service.createComponent(source.id(),
+                new ComponentRequest("Direct dependent", null, null, null, null, null, null));
+        ComponentResponse middleComponent = service.createComponent(middle.id(),
+                new ComponentRequest("Middle application", null, null, null, null, null, null));
+        ComponentResponse outerComponent = service.createComponent(outer.id(),
+                new ComponentRequest("Outer application", null, null, null, null, null, null));
+
+        service.addComponentDependency(direct.id(), target.id());
+        service.addComponentDependency(target.id(), direct.id());
+        service.addSystemDependency(middle.id(), source.id());
+        service.addSystemDependency(outer.id(), middle.id());
+        service.addSystemDependency(source.id(), outer.id());
+        plans.create(direct.id());
+        plans.addWork(direct.id(), new WorkItemRequest("direct maintenance", LocalDate.of(2027, 5, 2),
+                LocalDate.of(2027, 5, 2), "TENTATIVE", "UNCONFIRMED", null));
+        plans.create(outerComponent.id());
+        plans.addWork(outerComponent.id(), new WorkItemRequest("outer release", LocalDate.of(2027, 6, 3),
+                LocalDate.of(2027, 6, 4), "CONFIRMED", "NO", null));
+
+        PlanResponse directPlanBefore = plans.getForComponent(direct.id());
+        PlanResponse outerPlanBefore = plans.getForComponent(outerComponent.id());
+        PatchImpactResponse result = service.getPatchImpact(target.id());
+        PlanResponse directPlanAfter = plans.getForComponent(direct.id());
+        PlanResponse outerPlanAfter = plans.getForComponent(outerComponent.id());
+
+        assertEquals(target.id(), result.targetComponentId());
+        assertEquals("Patched database", result.targetComponentName());
+        assertEquals(3, result.systems().size());
+        assertEquals(3, result.components().size());
+        assertFalse(result.components().stream().anyMatch(component -> component.componentId().equals(target.id())));
+        assertEquals(List.of("direct maintenance", "outer release"),
+                result.workItems().stream().map(ImpactWorkResponse::workName).toList());
+        assertTrue(result.systems().stream().anyMatch(system -> system.systemId().equals(outer.id())));
+        assertTrue(result.systems().stream().anyMatch(system -> system.systemId().equals(outer.id())
+                && system.path().contains("Patch source") && system.path().contains("Patch outer")));
+        assertEquals(directPlanBefore, directPlanAfter);
+        assertEquals(outerPlanBefore, outerPlanAfter);
     }
 
     @Test
