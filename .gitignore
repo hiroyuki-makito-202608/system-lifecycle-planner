@@ -10,6 +10,9 @@ build/
 .gradle/
 node_modules/
 dist/
+playwright-report/
+test-results/
+.playwright/
 
 # IDE and operating system files
 .idea/

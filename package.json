@@ -1,0 +1,11 @@
+{
+  "name": "system-lifecycle-planner-ui-tests",
+  "private": true,
+  "description": "Local-only UI tests for the system lifecycle planner",
+  "scripts": {
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}
