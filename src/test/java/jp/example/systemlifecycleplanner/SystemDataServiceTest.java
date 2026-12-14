@@ -73,8 +73,11 @@ class SystemDataServiceTest {
                 null, null, null, null));
         assertThrows(DuplicateNameException.class, () -> service.createComponent(system.id(),
                 new ComponentRequest("Same component " + suffix, null, null, null, null, null, null)));
-        assertThrows(InvalidInputException.class, () -> service.createComponent(system.id(),
-                new ComponentRequest("Incomplete mapping " + suffix, "postgresql", null, null, null, null, null)));
+        InvalidInputException incompleteMapping = assertThrows(InvalidInputException.class,
+                () -> service.createComponent(system.id(),
+                        new ComponentRequest("Incomplete mapping " + suffix, "postgresql", null, null, null, null, null)));
+        assertEquals("バージョン情報を参照する場合は、参照対象と対象バージョン系列を両方指定してください。参照しない場合は、参照対象の選択を解除してください。",
+                incompleteMapping.getMessage());
     }
 
     @Test

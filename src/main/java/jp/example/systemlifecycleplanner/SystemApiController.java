@@ -392,7 +392,7 @@ class SystemDataService {
         String slug = optionalText(request.productSlug(), 200, "API製品");
         String cycle = optionalText(request.releaseCycle(), 100, "リリースサイクル");
         if ((slug == null) != (cycle == null))
-            throw new InvalidInputException("API製品とリリースサイクルは両方入力するか、両方空欄にしてください。");
+            throw new InvalidInputException("バージョン情報を参照する場合は、参照対象と対象バージョン系列を両方指定してください。参照しない場合は、参照対象の選択を解除してください。");
         return new ComponentValues(name, slug, cycle,
                 optionalText(request.installedVersion(), 100, "導入済みバージョン"), request.manualDeadline(),
                 optionalText(request.manualSource(), 500, "情報源"), request.manualCheckedAt(),
